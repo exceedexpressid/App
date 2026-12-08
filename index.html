@@ -4895,7 +4895,7 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
 
     if ("serviceWorker" in navigator && window.location.protocol.startsWith("http")) {
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+        navigator.serviceWorker.register("./sw.js", { scope: "./", updateViaCache: "none" }).then((reg) => { try { reg.update(); } catch (e) {} }).catch(() => {});
       });
     }
 
