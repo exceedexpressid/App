@@ -506,6 +506,10 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
       -webkit-user-select: none;
       -webkit-touch-callout: none;
     }
+    input::placeholder, textarea::placeholder {
+      color: #9DB2D8;
+      opacity: 1;
+    }
     input, textarea, select {
       user-select: text;
       -webkit-user-select: text;
@@ -565,8 +569,13 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
       flex-direction: column;
       align-items: center;
       justify-content: flex-end;
-      padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+      padding-bottom: max(3rem, calc(env(safe-area-inset-bottom) + 1.5rem));
       transition: opacity 0.35s ease, visibility 0.35s ease;
+    }
+    @media (min-aspect-ratio: 1/1) {
+      #initialSplashOverlay {
+        background-size: contain;
+      }
     }
     #initialSplashOverlay.splash-hidden {
       opacity: 0;
@@ -577,6 +586,17 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
     @media (min-width: 600px) {
       .app-shell {
         max-width: 640px;
+      }
+    }
+
+    @media (min-width: 900px) {
+      body {
+        background-image: radial-gradient(900px 600px at 15% 10%, rgba(29, 155, 240, 0.16), transparent 60%), radial-gradient(900px 600px at 85% 90%, rgba(242, 122, 58, 0.14), transparent 60%);
+      }
+      .app-shell {
+        border-left: 1px solid rgba(56, 189, 248, 0.22);
+        border-right: 1px solid rgba(56, 189, 248, 0.22);
+        box-shadow: 0 0 90px rgba(29, 155, 240, 0.18);
       }
     }
 
@@ -3200,7 +3220,7 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
                   <label class="block text-[11px] font-extrabold uppercase mb-1" style="color:#CBD5E1;">PASSWORD (NO. HP TERDAFTAR)*</label>
                   <div class="relative flex items-center">
                     <input id="olshopPassInput" type="${state.showLoginPass ? 'text' : 'password'}" autocomplete="current-password" inputmode="numeric" value="${esc(state.loginPhoneDraft)}" onfocus="ensureInputVisibleOnKeyboard(this)" oninput="handleDigitsInput(this, 'loginPhone')" onkeydown="if(event.key==='Enter') submitOlshopLogin()" placeholder="Masukkan Nomor HP Olshop..." class="w-full rounded-xl pl-4 pr-16 py-3 text-xs font-bold border outline-none focus:border-sky-400 transition" style="background-color:rgba(7,15,31,0.85); border-color:#263554; color:#FFFFFF;" />
-                    <button id="togglePassBtn" type="button" onclick="toggleLoginPassVisibility()" class="absolute right-2.5 px-2.5 py-1 rounded-lg text-[10px] font-extrabold tracking-wider" style="background-color:#1E293B; color:#94A3B8;">
+                    <button id="togglePassBtn" type="button" onclick="toggleLoginPassVisibility()" class="absolute right-2.5 px-3 py-1.5 rounded-lg text-[11px] font-extrabold tracking-wider" style="background-color:#263554; color:#E2E8F0; border:1px solid rgba(56,189,248,0.35);">
                       ${state.showLoginPass ? 'Tutup' : 'Lihat'}
                     </button>
                   </div>
@@ -3209,6 +3229,11 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
                 <button type="button" onclick="submitOlshopLogin()" class="w-full py-3.5 rounded-xl text-xs font-black uppercase tracking-wider shadow-lg hover:opacity-95 active:scale-[0.98] transition-all duration-150" style="background:linear-gradient(90deg,#F27A3A 0%,#1D9BF0 100%); color:#FFFFFF;">
                   MASUK APLIKASI MITRA
                 </button>
+
+                <div class="text-center text-[11px] font-semibold leading-relaxed" style="color:#A9BCDD;">
+                  Lupa kata sandi atau belum jadi mitra?
+                  <a href="https://wa.me/628215006669?text=Halo%20CS%20Exceed%20Express%2C%20saya%20butuh%20bantuan%20login%20Portal%20Mitra%20Olshop." target="_blank" rel="noopener" class="font-extrabold underline" style="color:#38BDF8;">Hubungi CS Exceed Express</a>
+                </div>
               </div>
             </div>
 
