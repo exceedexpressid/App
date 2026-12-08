@@ -606,6 +606,21 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
       }
     }
 
+    .promo-marquee-track {
+      display: inline-flex;
+      white-space: nowrap;
+      animation: promoMarquee 22s linear infinite;
+      will-change: transform;
+    }
+    .promo-marquee-wrap:hover .promo-marquee-track,
+    .promo-marquee-wrap:active .promo-marquee-track {
+      animation-play-state: paused;
+    }
+    @keyframes promoMarquee {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-50%); }
+    }
+
     @keyframes shakeError { 0%, 100% { transform: translateX(0); } 20%, 60% { transform: translateX(-6px); } 40%, 80% { transform: translateX(6px); } }
     @keyframes slideDownFloating { 0% { opacity: 0; transform: translate(-50%, -20px); } 100% { opacity: 1; transform: translate(-50%, 0); } }
     @keyframes gpsRadarPulse { 0% { transform: translate(-50%, -50%) scale(0.65); opacity: 0.9; } 100% { transform: translate(-50%, -50%) scale(2.35); opacity: 0; } }
@@ -698,6 +713,13 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
         </button>
       </div>
     </header>
+
+    <a id="promoMarqueeBar" href="https://wa.me/628215006669?text=Halo%20Admin%20Exceed%20Express%2C%20saya%20mau%20info%20Promo%2012.12%20ongkir%20flat." target="_blank" rel="noopener" class="promo-marquee-wrap hidden shrink-0 overflow-hidden z-20" style="background:linear-gradient(90deg,#F27A3A 0%,#E84393 55%,#1D9BF0 100%);">
+      <div class="promo-marquee-track py-2 text-[12px] font-black tracking-wide text-white" style="text-shadow:0 1px 2px rgba(0,0,0,0.35);">
+        <span class="pr-10">🎉 PROMO 12.12! Berlaku 7–12 Desember &nbsp;•&nbsp; Ongkir Flat: Antar Area Rp10.000 &nbsp;•&nbsp; Lintas Area Rp13.000 &nbsp;•&nbsp; S&amp;K Berlaku &nbsp;•&nbsp; Hubungi Admin Sekarang! 📲</span>
+        <span class="pr-10" aria-hidden="true">🎉 PROMO 12.12! Berlaku 7–12 Desember &nbsp;•&nbsp; Ongkir Flat: Antar Area Rp10.000 &nbsp;•&nbsp; Lintas Area Rp13.000 &nbsp;•&nbsp; S&amp;K Berlaku &nbsp;•&nbsp; Hubungi Admin Sekarang! 📲</span>
+      </div>
+    </a>
 
     <!-- Main Dynamic Screen Container -->
     <main id="screenContainer" class="flex-1 overflow-y-auto pb-24 custom-scrollbar relative"></main>
@@ -3191,6 +3213,8 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
       // LAYAR LOGIN MITRA OLSHOP (TAMPILAN IDENTIK DENGAN VERSI APK)
       if (!state.isLoggedIn) {
         header.classList.add("hidden");
+        const promoBarLogin = document.getElementById("promoMarqueeBar");
+        if (promoBarLogin) promoBarLogin.classList.add("hidden");
         const { isStandalone } = detectBrowserPlatform();
         container.innerHTML = `
           <div class="login-bg-custom min-h-full flex flex-col justify-center px-4 py-8">
@@ -3248,6 +3272,12 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
       }
 
       header.classList.remove("hidden");
+      const promoBar = document.getElementById("promoMarqueeBar");
+      if (promoBar) {
+        const nowPromo = new Date();
+        const promoAktif = nowPromo.getMonth() === 11 && nowPromo.getDate() >= 7 && nowPromo.getDate() <= 12;
+        promoBar.classList.toggle("hidden", !promoAktif);
+      }
       document.getElementById("headerShopTitle").textContent = state.activeShop;
       document.getElementById("headerShopIdBadge").textContent = state.activeOlshopId || "MITRA";
 
