@@ -289,6 +289,8 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
 .min-w-\[28px\]{min-width:28px}
 .mt-0\.5{margin-top:0.125rem}
 .mt-1{margin-top:0.25rem}
+#screenContainer .mt-auto{margin-top:auto}
+.pb-4{padding-bottom:1rem}
 .mt-2\.5{margin-top:0.625rem}
 .mt-4{margin-top:1rem}
 .my-3{margin-top:0.75rem;margin-bottom:0.75rem}
@@ -722,7 +724,7 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
     </a>
 
     <!-- Main Dynamic Screen Container -->
-    <main id="screenContainer" class="flex-1 overflow-y-auto pb-24 custom-scrollbar relative"></main>
+    <main id="screenContainer" class="flex-1 overflow-y-auto pb-4 custom-scrollbar relative"></main>
 
     <!-- Bottom Navigation Bar -->
     <nav id="bottomNav" class="hidden safe-bottom pt-2 px-2 border-t flex justify-around items-center shrink-0 z-30 shadow-[0_-8px_25px_rgba(0,0,0,0.45)]" style="background-color:#0F172A; border-color:#1E293B;"></nav>
@@ -2810,7 +2812,7 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
           `);
         }
         pageButtonsHtml = `
-          <div class="rounded-xl p-2 border flex flex-col items-center justify-center gap-1 mt-1" style="background-color:#0B1222; border-color:#1E293B;">
+          <div class="rounded-xl p-2 border flex flex-col items-center justify-center gap-1 mt-auto" style="background-color:#0B1222; border-color:#1E293B;">
             <div class="flex items-center flex-wrap justify-center gap-1">
               ${pages.join("")}
             </div>
@@ -2822,7 +2824,7 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
       }
 
       return `
-        <div class="p-2.5 space-y-1.5">
+        <div class="p-2.5 flex-1 flex flex-col gap-1.5">
           ${pageItems.length === 0 ? `
             <div class="rounded-2xl p-6 text-center text-xs border space-y-1.5" style="background-color:#131E36; border-color:#263554; color:#94A3B8;">
               <div class="text-xl">📦</div>
@@ -3625,8 +3627,8 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
 
       // DEFAULT TAB: LACAK PAKET (olshop_track)
       container.innerHTML = `
-        <div>
-          <div class="sticky top-0 z-20 px-2.5 pt-2.5 pb-2 space-y-2 border-b shadow-lg" style="background-color:#0B1222; border-color:#1E293B;">
+        <div class="min-h-full flex flex-col">
+          <div class="sticky top-0 z-20 shrink-0 px-2.5 pt-2.5 pb-2 space-y-2 border-b shadow-lg" style="background-color:#0B1222; border-color:#1E293B;">
             <div id="trackSummaryStripContainer">
               ${summaryStripHtml}
             </div>
@@ -3641,7 +3643,7 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
             </div>
           </div>
 
-          <div id="trackResultsContainer">
+          <div id="trackResultsContainer" class="flex-1 flex flex-col">
             ${buildTrackResultsHtml(dateFiltered)}
           </div>
         </div>
