@@ -1051,11 +1051,33 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     const KURIR_GPS_LOG_KEY = "exceed_kurir_gps_log_v1";
     const PHOTO_IDB_NAME = "exceed_olshop_photos_idb_v1";
     const PHOTO_IDB_STORE = "package_photos";
-    const REALTIME_SYNC_INTERVAL_MS = 25000;
+    // Download-pertama + update otomatis: cache tampil seketika, snapshot server
+    // mengganti data utuh (replace, bukan menumpuk). Tick cek tiap 1 detik saat
+    // tab terlihat + online + login; cek versi ringan dipakai hanya bila server
+    // terbukti mendukungnya, selain itu fallback download penuh berkala + backoff.
+    const CONFIRMED_IDS_STORAGE_KEY = "exceed_server_confirmed_ids_v1";
+    const SYNC_TICK_MS = 1000;
+    const FULL_SYNC_INTERVAL_MS = 10000;
+    const SYNC_BACKOFF_MAX_MS = 60000;
+    const VERSION_PROBE_RETRY_MS = 600000;
+    const LOCAL_PACKAGE_GRACE_MS = 120000;
+    const LOCAL_PICKUP_GRACE_MS = 120000;
+    const REALTIME_SYNC_INTERVAL_MS = FULL_SYNC_INTERVAL_MS;
     const memoryPhotoCache = {};
     let photoIdbInstance = null;
     let isSyncInFlight = false;
     let realtimeSyncTimer = null;
+    let syncTickTimer = null;
+    let nextSyncDueAt = 0;
+    let syncBackoffMs = FULL_SYNC_INTERVAL_MS;
+    let firstDownloadDone = false;
+    let lightweightVersionMode = null; // null=belum terbukti, true=server dukung, false=tidak
+    let lastServerVersion = null;
+    let pendingServerVersion = null;
+    let versionBaselinePending = false;
+    let lastVersionProbeAt = 0;
+    let pendingForceSync = false;
+    let pendingManualSync = false;
 
     const headerLogoEl = document.getElementById("headerLogoImg");
     if (headerLogoEl) {
@@ -1565,16 +1587,116 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       } catch (e) {}
     }
 
+    // === SYNC-CORE-START (fungsi murni: signature + replace snapshot) ===
+    function syncStableStringify(value) {
+      if (value === null || value === undefined) return "null";
+      if (Array.isArray(value)) return "[" + value.map(syncStableStringify).join(",") + "]";
+      if (typeof value === "object") {
+        const keys = Object.keys(value).filter(k => k.charAt(0) !== "_").sort();
+        return "{" + keys.map(k => JSON.stringify(k) + ":" + syncStableStringify(value[k])).join(",") + "}";
+      }
+      return JSON.stringify(value);
+    }
+
+    function syncHashString(str) {
+      let h1 = 0x811c9dc5, h2 = 5381;
+      for (let i = 0; i < str.length; i++) {
+        const c = str.charCodeAt(i);
+        h1 ^= c; h1 = Math.imul(h1, 0x01000193);
+        h2 = (Math.imul(h2, 33) ^ c) | 0;
+      }
+      return (h1 >>> 0).toString(36) + "." + (h2 >>> 0).toString(36) + "." + str.length;
+    }
+
+    // Signature mencakup SEMUA field paket + jemputan (+ data master kurir/
+    // olshop/zona): perubahan nama, HP, alamat, harga, ongkir, status, metode,
+    // kurir, foto, dll pasti mengubah signature dan memicu render.
     function computeDbSignature(targetDb) {
       try {
-        if (!state.activeShop) return String((targetDb.packages || []).length);
-        const myPkgs = getMyShopPackages();
-        const pkgSig = myPkgs.map(x => `${x.packageId}_${x.status}_${x.statusPencairan}_${x.metodeBayar}_${x.titikLokasi}`).join(",");
-        const jptSig = (targetDb.jemputans || []).slice(0, 10).map(x => `${x.idTugas || x.idJemput}_${x.status}`).join(",");
-        return `${pkgSig}__${jptSig}`;
+        const t = targetDb || {};
+        return syncHashString(syncStableStringify({
+          packages: t.packages || [],
+          jemputans: t.jemputans || [],
+          kurirs: t.kurirs || [],
+          olshops: t.olshops || [],
+          zonas: t.zonas || []
+        }));
       } catch (e) {
         return "";
       }
+    }
+
+    function packageSyncKey(pkg) {
+      const id = String((pkg && pkg.packageId) || "").trim();
+      return id ? "P:" + id : "";
+    }
+
+    function pickupSyncKey(jpt) {
+      const id = String((jpt && (jpt.idTugas || jpt.idJemput)) || "").trim();
+      if (!id) return "";
+      const shop = String((jpt && (jpt.olshopName || jpt.namaOlshop)) || "").trim().toLowerCase();
+      return "J:" + id + "|" + shop;
+    }
+
+    // Snapshot server mengganti list lokal UTUH: yang tidak ada di server hilang.
+    // Satu-satunya pengecualian: item lokal yang BELUM PERNAH terkonfirmasi
+    // server dan masih sangat baru (baru diinput, server belum mencatat).
+    // Item yang pernah terkonfirmasi lalu hilang dari server = terhapus, ikut hilang.
+    function buildReplacedList(serverList, localList, keyOf, confirmedKeys, nowMs, graceMs) {
+      const seen = new Set();
+      const list = [];
+      const serverKeys = [];
+      (serverList || []).forEach(item => {
+        const key = keyOf(item);
+        if (key) {
+          if (seen.has(key)) return; // dobel di server tidak ikut menumpuk
+          seen.add(key);
+          serverKeys.push(key);
+        }
+        list.push(item);
+      });
+      const preservedKeys = [];
+      const droppedKeys = [];
+      const preserved = [];
+      (localList || []).forEach(item => {
+        const key = keyOf(item);
+        if (!key || seen.has(key)) return;
+        const createdAt = Number(item && item._localCreatedAt) || 0;
+        const ageMs = nowMs - createdAt;
+        const stillVeryNew = createdAt > 0 && ageMs >= -60000 && ageMs < graceMs;
+        if (stillVeryNew && !(confirmedKeys && confirmedKeys.has(key))) {
+          seen.add(key);
+          preserved.push(item);
+          preservedKeys.push(key);
+        } else {
+          droppedKeys.push(key);
+        }
+      });
+      return { list: preserved.concat(list), serverKeys, preservedKeys, droppedKeys };
+    }
+    // === SYNC-CORE-END ===
+
+    function loadConfirmedSyncKeys() {
+      try {
+        const raw = localStorage.getItem(CONFIRMED_IDS_STORAGE_KEY) || "";
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) return new Set(parsed.map(String));
+      } catch (e) {}
+      return new Set();
+    }
+
+    function saveConfirmedSyncKeys(keys) {
+      try {
+        localStorage.setItem(CONFIRMED_IDS_STORAGE_KEY, JSON.stringify(Array.from(keys)));
+      } catch (e) {}
+    }
+
+    // Input lokal baru: id-nya belum terkonfirmasi server, walau id yang sama
+    // pernah dipakai item lama yang sudah terhapus.
+    function forgetConfirmedSyncKey(key) {
+      if (!key) return;
+      const keys = loadConfirmedSyncKeys();
+      if (keys.delete(key)) saveConfirmedSyncKeys(keys);
     }
 
     lastSyncedDbSignature = computeDbSignature(db);
@@ -1870,7 +1992,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         }
       } catch (e) {}
 
-      const nextSnapshot = Object.assign({}, snapshot);
+      const nextSnapshot = {}; // hanya paket yang masih ada di snapshot server
       const changedList = [];
 
       newPackages.forEach(p => {
@@ -2763,6 +2885,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         saveSession();
         renderApp();
         showToast("✓ Selamat datang, " + state.activeShop, "#065F46");
+        try { triggerRealtimeSyncNow(); } catch (e) {}
       } else {
         state.loginError = "ID Olshop atau Password Nomor HP salah!";
         renderApp(true);
@@ -3191,8 +3314,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         return;
       }
 
-      if (state.activeTab === "olshop_rekap") {
-        if (!isUserEditingForm()) {
+      if (state.activeTab === "olshop_rekap" || state.activeTab === "olshop_home") {
+        if (isUserEditingForm()) {
+          pendingBackgroundRender = true;
+        } else {
+          pendingBackgroundRender = false;
           renderApp();
         }
         return;
@@ -3513,6 +3639,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         saveLocalPhotoCache(newPkg.packageId, newPkg.fotoBukti, newPkg.customerName, newPkg.olshopName);
       }
 
+      forgetConfirmedSyncKey(packageSyncKey(newPkg));
       db.packages = [newPkg, ...(db.packages || [])];
       saveSharedDb();
       lastSyncedDbSignature = computeDbSignature(db);
@@ -3626,6 +3753,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         _localCreatedAt: Date.now()
       };
 
+      forgetConfirmedSyncKey(pickupSyncKey(newJpt));
       db.jemputans = [newJpt, ...(db.jemputans || [])];
       saveSharedDb();
       lastSyncedDbSignature = computeDbSignature(db);
@@ -4558,30 +4686,260 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       }
     }
 
-    function scheduleNextRealtimeSync(delayMs = REALTIME_SYNC_INTERVAL_MS) {
-      if (realtimeSyncTimer) clearTimeout(realtimeSyncTimer);
-      realtimeSyncTimer = setTimeout(() => {
-        if (navigator.onLine) {
-          syncFromGoogleScript(true);
-        } else {
-          updateHeaderSyncBadge(false, "Menunggu Jaringan...");
-          scheduleNextRealtimeSync(REALTIME_SYNC_INTERVAL_MS);
-        }
-      }, delayMs);
+    function ensureSyncTick() {
+      if (syncTickTimer) return;
+      syncTickTimer = setInterval(tickSyncCheck, SYNC_TICK_MS);
     }
 
-    function triggerRealtimeSyncNow() {
-      if (realtimeSyncTimer) clearTimeout(realtimeSyncTimer);
-      if (navigator.onLine) {
+    function scheduleNextRealtimeSync(delayMs = FULL_SYNC_INTERVAL_MS) {
+      nextSyncDueAt = Date.now() + Math.max(0, delayMs);
+      ensureSyncTick();
+    }
+
+    // Tick cek tiap 1 detik: hanya jalan saat tab terlihat + online + sudah
+    // login (download pertama & tombol Sync manual tidak menunggu login).
+    function tickSyncCheck() {
+      if (isSyncInFlight) return;
+      if (document.visibilityState !== "visible") return;
+      if (!navigator.onLine) return;
+      if (!state.isLoggedIn && firstDownloadDone) return;
+      if (Date.now() < nextSyncDueAt) return;
+      if (lightweightVersionMode === true) {
+        probeServerVersion();
+      } else if (lightweightVersionMode === null && firstDownloadDone) {
+        probeServerVersion();
+      } else if (lightweightVersionMode === false &&
+                 Date.now() - lastVersionProbeAt >= VERSION_PROBE_RETRY_MS) {
+        probeServerVersion();
+      } else {
         syncFromGoogleScript(true);
       }
     }
+
+    function triggerRealtimeSyncNow() {
+      nextSyncDueAt = 0;
+      ensureSyncTick();
+      if (isSyncInFlight) {
+        pendingForceSync = true;
+        return;
+      }
+      if (navigator.onLine) syncFromGoogleScript(true);
+    }
     window.triggerRealtimeSyncNow = triggerRealtimeSyncNow;
 
+    function fetchWithTimeout(url, timeoutMs) {
+      const controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      return fetch(url, { cache: "no-store", signal: controller ? controller.signal : undefined })
+        .finally(() => { if (timer) clearTimeout(timer); });
+    }
+
+    function extractServerVersion(res) {
+      if (!res || typeof res !== "object") return null;
+      const candidates = [
+        res.version, res.dataVersion, res.hash,
+        res.data && res.data.version, res.data && res.data.dataVersion, res.data && res.data.hash
+      ];
+      for (const v of candidates) {
+        if (typeof v === "string" && v.trim()) return v.trim();
+        if (typeof v === "number" && isFinite(v)) return String(v);
+      }
+      return null;
+    }
+
+    // Cek versi ringan: hanya dipercaya bila server benar-benar membalas versi
+    // kecil tanpa data penuh. Bila server mengabaikan action ini dan membalas
+    // data penuh, payload itu langsung dipakai sebagai snapshot (tidak buang
+    // fetch) dan mode ringan dimatikan -> fallback download penuh berkala.
+    function probeServerVersion() {
+      if (!GOOGLE_SCRIPT_EXEC_URL || isSyncInFlight) return;
+      isSyncInFlight = true;
+      let handedOffToFullSync = false;
+      lastVersionProbeAt = Date.now();
+      fetchWithTimeout(GOOGLE_SCRIPT_EXEC_URL + "?action=getVersion&t=" + Date.now(), 20000)
+        .then(r => r.json())
+        .then(res => {
+          if (res && res.status === "success" && res.data && Array.isArray(res.data.packages)) {
+            lightweightVersionMode = false;
+            versionBaselinePending = false;
+            pendingServerVersion = null;
+            finishSyncSuccess(applyServerSnapshot(res.data), true);
+            return;
+          }
+          const version = extractServerVersion(res);
+          if (version === null) {
+            lightweightVersionMode = false;
+            scheduleNextRealtimeSync(FULL_SYNC_INTERVAL_MS);
+            return;
+          }
+          lightweightVersionMode = true;
+          if (versionBaselinePending) {
+            versionBaselinePending = false;
+            if (version === lastServerVersion) {
+              scheduleNextRealtimeSync(SYNC_TICK_MS);
+            } else {
+              pendingServerVersion = version;
+              handedOffToFullSync = true;
+              isSyncInFlight = false;
+              syncFromGoogleScript(true);
+            }
+            return;
+          }
+          if (lastServerVersion === null) {
+            // Baru terbukti server mendukung versi ringan: ambil snapshot penuh
+            // sekali, lalu jadikan versi berikutnya sebagai baseline.
+            lastServerVersion = version;
+            versionBaselinePending = true;
+            handedOffToFullSync = true;
+            isSyncInFlight = false;
+            syncFromGoogleScript(true);
+            return;
+          }
+          if (version !== lastServerVersion) {
+            pendingServerVersion = version;
+            handedOffToFullSync = true;
+            isSyncInFlight = false;
+            syncFromGoogleScript(true);
+            return;
+          }
+          syncBackoffMs = FULL_SYNC_INTERVAL_MS;
+          scheduleNextRealtimeSync(SYNC_TICK_MS);
+        })
+        .catch(() => {
+          updateHeaderSyncBadge(navigator.onLine, navigator.onLine ? "Online • Menyambung Ulang..." : "Offline • Mode Lokal");
+          scheduleNextRealtimeSync(syncBackoffMs);
+          syncBackoffMs = Math.min(syncBackoffMs * 2, SYNC_BACKOFF_MAX_MS);
+        })
+        .finally(() => {
+          if (handedOffToFullSync) return; // sync penuh yang meneruskan giliran
+          isSyncInFlight = false;
+          if (pendingManualSync) {
+            pendingManualSync = false;
+            pendingForceSync = false;
+            syncFromGoogleScript(false);
+          } else if (pendingForceSync) {
+            pendingForceSync = false;
+            triggerRealtimeSyncNow();
+          }
+        });
+    }
+
+    // Terapkan snapshot server sebagai pengganti UTUH data lokal (replace).
+    // Mengembalikan true bila ada perubahan apa pun dibanding data sebelumnya.
+    function applyServerSnapshot(data) {
+      const oldSignature = computeDbSignature(db);
+      const confirmedKeys = loadConfirmedSyncKeys();
+      const nowMs = Date.now();
+
+      if (Array.isArray(data.olshop) && data.olshop.length) db.olshops = data.olshop;
+      if (Array.isArray(data.kurir) && data.kurir.length) db.kurirs = data.kurir;
+      if (Array.isArray(data.zona) && data.zona.length) db.zonas = data.zona;
+
+      if (Array.isArray(data.packages)) {
+        const localFotoByPkgId = {};
+        (db.packages || []).forEach(oldP => {
+          const pid = String(oldP.packageId || "").trim();
+          const oldFoto = String(oldP.fotoBukti || "").trim();
+          if (pid && oldFoto.startsWith("data:image")) {
+            localFotoByPkgId[pid] = oldFoto;
+            saveLocalPhotoCache(pid, oldFoto, oldP.customerName, oldP.olshopName);
+          }
+        });
+        const replaced = buildReplacedList(
+          data.packages, db.packages || [], packageSyncKey,
+          confirmedKeys, nowMs, LOCAL_PACKAGE_GRACE_MS
+        );
+        replaced.serverKeys.forEach(k => confirmedKeys.add(k));
+        const serverKeySet = new Set(replaced.serverKeys);
+        replaced.list.forEach(pkg => {
+          const pid = String(pkg.packageId || "").trim();
+          if (!pid || !serverKeySet.has(packageSyncKey(pkg))) return;
+          const rawF = String(pkg.fotoBukti || "").trim();
+          if (!rawF.startsWith("data:image")) {
+            const preserved = localFotoByPkgId[pid] || getLocalPhotoCache(pid, pkg.customerName, pkg.olshopName);
+            if (preserved) {
+              pkg.fotoBukti = preserved;
+            } else {
+              const match = rawF.match(/EXCD\d+/i);
+              if (match) {
+                const byMatch = getLocalPhotoCache(match[0], pkg.customerName, pkg.olshopName);
+                if (byMatch) pkg.fotoBukti = byMatch;
+              }
+            }
+          } else {
+            saveLocalPhotoCache(pid, rawF, pkg.customerName, pkg.olshopName);
+          }
+        });
+        detectAndNotifyStatusChanges(replaced.list);
+        trackCourierLocationUpdates(replaced.list, db.kurirs);
+        db.packages = replaced.list;
+      }
+
+      if (Array.isArray(data.jemputan)) {
+        const replacedJpt = buildReplacedList(
+          data.jemputan, db.jemputans || [], pickupSyncKey,
+          confirmedKeys, nowMs, LOCAL_PICKUP_GRACE_MS
+        );
+        replacedJpt.serverKeys.forEach(k => confirmedKeys.add(k));
+        db.jemputans = replacedJpt.list;
+      }
+
+      if (confirmedKeys.size > 8000) {
+        const fresh = new Set();
+        (db.packages || []).forEach(pkg => { const k = packageSyncKey(pkg); if (k) fresh.add(k); });
+        (db.jemputans || []).forEach(jpt => { const k = pickupSyncKey(jpt); if (k) fresh.add(k); });
+        saveConfirmedSyncKeys(fresh);
+      } else {
+        saveConfirmedSyncKeys(confirmedKeys);
+      }
+
+      const newSignature = computeDbSignature(db);
+      lastSyncedDbSignature = newSignature;
+      return newSignature !== oldSignature;
+    }
+
+    function finishSyncSuccess(hasChanged, silent) {
+      const wasFirstDownload = !firstDownloadDone;
+      firstDownloadDone = true;
+      sheetLoaded = true;
+      syncBackoffMs = FULL_SYNC_INTERVAL_MS;
+      updateHeaderSyncBadge(true, "Online • Live Real-Time");
+      if (pendingServerVersion !== null) {
+        lastServerVersion = pendingServerVersion;
+        pendingServerVersion = null;
+        versionBaselinePending = true;
+      } else if (lightweightVersionMode === true) {
+        versionBaselinePending = true;
+      }
+      // Cache selalu disamakan dengan snapshot server bila berubah (termasuk
+      // penghapusan), juga pada download pertama dan sync manual.
+      if (hasChanged || wasFirstDownload || !silent) saveSharedDb();
+      if (!silent) {
+        pendingBackgroundRender = false;
+        renderApp();
+        showToast("✓ Data terbaru berhasil dimuat!", "#065F46");
+      } else if (hasChanged) {
+        if (isUserEditingForm() && state.activeTab === "olshop_input") {
+          pendingBackgroundRender = true;
+        } else {
+          applyRealtimeUiUpdate();
+        }
+      }
+      scheduleNextRealtimeSync(lightweightVersionMode === true ? SYNC_TICK_MS : FULL_SYNC_INTERVAL_MS);
+    }
+
+    function finishSyncFailure(silent) {
+      updateHeaderSyncBadge(navigator.onLine, navigator.onLine ? "Online • Menyambung Ulang..." : "Offline • Mode Lokal");
+      if (!silent) showToast("Gagal menyambung ke server. Cek internet Anda.", "#DC2626");
+      scheduleNextRealtimeSync(syncBackoffMs);
+      syncBackoffMs = Math.min(syncBackoffMs * 2, SYNC_BACKOFF_MAX_MS);
+    }
+
+    // Download penuh: hasil server mengganti snapshot lokal utuh.
     function syncFromGoogleScript(silent = false) {
       if (!GOOGLE_SCRIPT_EXEC_URL) return;
-      if (isSyncInFlight && silent) {
-        scheduleNextRealtimeSync(REALTIME_SYNC_INTERVAL_MS);
+      if (isSyncInFlight) {
+        if (silent) pendingForceSync = true; else pendingManualSync = true;
         return;
       }
       isSyncInFlight = true;
@@ -4589,124 +4947,50 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (syncIcon && !silent) syncIcon.classList.add("animate-spin");
       if (!silent) showToast("Menyinkronkan data terbaru...", "#4F46E5");
 
-      fetch(GOOGLE_SCRIPT_EXEC_URL + "?action=getInitData&t=" + Date.now(), { cache: "no-store" })
+      fetchWithTimeout(GOOGLE_SCRIPT_EXEC_URL + "?action=getInitData&t=" + Date.now(), 45000)
         .then(r => r.json())
         .then(res => {
           if (syncIcon) syncIcon.classList.remove("animate-spin");
-          if (res.status === "success" && res.data) {
-            sheetLoaded = true;
-            updateHeaderSyncBadge(true, "Online • Live Real-Time");
-
-            if (Array.isArray(res.data.olshop) && res.data.olshop.length) {
-              db.olshops = res.data.olshop;
-            }
-            if (Array.isArray(res.data.kurir) && res.data.kurir.length) {
-              db.kurirs = res.data.kurir;
-            }
-            if (Array.isArray(res.data.zona) && res.data.zona.length) {
-              db.zonas = res.data.zona;
-            }
-            if (Array.isArray(res.data.packages)) {
-              const localFotoByPkgId = {};
-              const recentLocalPackages = [];
-              const nowMs = Date.now();
-              (db.packages || []).forEach(oldP => {
-                const pid = String(oldP.packageId || "").trim();
-                const oldFoto = String(oldP.fotoBukti || "").trim();
-                if (pid && oldFoto.startsWith("data:image")) {
-                  localFotoByPkgId[pid] = oldFoto;
-                  saveLocalPhotoCache(pid, oldFoto, oldP.customerName, oldP.olshopName);
-                }
-                if (pid && oldP._localCreatedAt && (nowMs - oldP._localCreatedAt < 60000)) {
-                  recentLocalPackages.push(oldP);
-                }
-              });
-
-              const serverIds = new Set();
-              res.data.packages.forEach(p => {
-                const pid = String(p.packageId || "").trim();
-                if (!pid) return;
-                serverIds.add(pid);
-                const rawF = String(p.fotoBukti || "").trim();
-                if (!rawF.startsWith("data:image")) {
-                  const preserved = localFotoByPkgId[pid] || getLocalPhotoCache(pid, p.customerName, p.olshopName);
-                  if (preserved) {
-                    p.fotoBukti = preserved;
-                  } else {
-                    const match = rawF.match(/EXCD\d+/i);
-                    if (match) {
-                      const byMatch = getLocalPhotoCache(match[0], p.customerName, p.olshopName);
-                      if (byMatch) p.fotoBukti = byMatch;
-                    }
-                  }
-                } else {
-                  saveLocalPhotoCache(pid, rawF, p.customerName, p.olshopName);
-                }
-              });
-
-              const mergedPackages = [...res.data.packages];
-              recentLocalPackages.forEach(lp => {
-                if (!serverIds.has(String(lp.packageId || "").trim())) {
-                  mergedPackages.unshift(lp);
-                }
-              });
-
-              detectAndNotifyStatusChanges(mergedPackages);
-              trackCourierLocationUpdates(mergedPackages, db.kurirs);
-              db.packages = mergedPackages;
-            }
-            if (Array.isArray(res.data.jemputan)) {
-              const nowMs = Date.now();
-              const recentPickups = (db.jemputans || []).filter(j => j._localCreatedAt && (nowMs - j._localCreatedAt < 25000));
-              const serverJptIds = new Set(res.data.jemputan.map(j => String(j.idTugas || j.idJemput || "").trim()));
-              const mergedPickups = [...res.data.jemputan];
-              recentPickups.forEach(rj => {
-                const jid = String(rj.idTugas || rj.idJemput || "").trim();
-                if (jid && !serverJptIds.has(jid)) {
-                  mergedPickups.unshift(rj);
-                }
-              });
-              db.jemputans = mergedPickups;
-            }
-
-            const newSignature = computeDbSignature(db);
-            const hasChanged = newSignature !== lastSyncedDbSignature;
-            lastSyncedDbSignature = newSignature;
-
-            if (!silent) {
-              saveSharedDb();
-              renderApp();
-              showToast("✓ Data terbaru berhasil dimuat!", "#065F46");
-            } else if (hasChanged) {
-              if (isUserEditingForm() && state.activeTab === "olshop_input") {
-                pendingBackgroundRender = true;
-              } else {
-                applyRealtimeUiUpdate();
-              }
-            }
+          if (res && res.status === "success" && res.data) {
+            finishSyncSuccess(applyServerSnapshot(res.data), silent);
+          } else {
+            finishSyncFailure(silent);
           }
         })
         .catch(() => {
           if (syncIcon) syncIcon.classList.remove("animate-spin");
-          updateHeaderSyncBadge(navigator.onLine, navigator.onLine ? "Online • Menyambung Ulang..." : "Offline • Mode Lokal");
-          if (!silent) showToast("Gagal menyambung ke server. Cek internet Anda.", "#DC2626");
+          finishSyncFailure(silent);
         })
         .finally(() => {
           isSyncInFlight = false;
-          scheduleNextRealtimeSync(REALTIME_SYNC_INTERVAL_MS);
+          if (pendingManualSync) {
+            pendingManualSync = false;
+            pendingForceSync = false;
+            syncFromGoogleScript(false);
+          } else if (pendingForceSync) {
+            pendingForceSync = false;
+            triggerRealtimeSyncNow();
+          }
         });
     }
 
     window.addEventListener("storage", (e) => {
       if (e.key === SHARED_STORAGE_KEY) {
         db = loadSharedDb();
-        applyRealtimeUiUpdate();
+        lastSyncedDbSignature = computeDbSignature(db);
+        if (isUserEditingForm() && state.activeTab === "olshop_input") {
+          pendingBackgroundRender = true;
+        } else {
+          applyRealtimeUiUpdate();
+        }
       }
     });
 
     window.addEventListener("online", () => {
       updateHeaderSyncBadge(true, "Online • Live Real-Time");
-      triggerRealtimeSyncNow();
+      nextSyncDueAt = Math.min(nextSyncDueAt, Date.now());
+      ensureSyncTick();
+      tickSyncCheck();
     });
 
     window.addEventListener("offline", () => {
@@ -4715,12 +4999,23 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
-        triggerRealtimeSyncNow();
+        ensureSyncTick();
+        tickSyncCheck();
       }
     });
 
     window.addEventListener("focus", () => {
-      triggerRealtimeSyncNow();
+      ensureSyncTick();
+      tickSyncCheck();
+    });
+
+    document.addEventListener("focusout", () => {
+      setTimeout(() => {
+        if (pendingBackgroundRender && !isUserEditingForm()) {
+          pendingBackgroundRender = false;
+          applyRealtimeUiUpdate();
+        }
+      }, 50);
     });
 
     // =========================================================================
@@ -4873,6 +5168,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       state.isLoggedIn = false;
       try { renderApp(); } catch (_e) {}
     }
+    try { ensureSyncTick(); } catch (e) {}
     try { syncFromGoogleScript(true); } catch (e) {}
   </script>
 
