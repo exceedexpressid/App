@@ -1,4 +1,4 @@
-const CACHE_NAME = 'exceed-olshop-web-v6';
+const CACHE_NAME = 'exceed-olshop-web-v7';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
@@ -48,7 +48,7 @@ self.addEventListener('fetch', (event) => {
 
   if (event.request.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/')) {
     event.respondWith(
-      fetch(event.request)
+      fetch(event.request, { cache: 'no-store' })
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();

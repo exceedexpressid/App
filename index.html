@@ -18,7 +18,8 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <title>Portal Mitra Olshop — Exceed Express</title>
+  <meta name="portal-versi" content="preview-persis-v3-20261214">
+<title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
   <link rel="icon" type="image/png" sizes="128x128" href="logo-app.png" />
@@ -741,6 +742,24 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
 /* pratinjau rekapan */
 .pv .rekap-img{width:100%;height:auto;border-radius:10px;cursor:pointer;display:block}
 </style>
+
+<style id="tema-preview-persis-v3-20261214">
+/* header persis preview .topbar/.toprow: nama besar 1 baris, OLE - Online di bawah, tombol kanan */
+#appHeader{display:block!important;padding:18px 16px 24px!important}
+#appHeader .toprow{display:flex;align-items:center;gap:10px;max-width:480px;margin:0 auto}
+#appHeader .topkiri{flex:1;min-width:0}
+#headerShopTitle{display:block;font-size:18px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25}
+#appHeader .topstatus{display:block;opacity:.92;font-size:12px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+#headerShopIdBadge,#syncStatusText{display:inline!important;font-size:12px!important;font-weight:600!important;color:#fff!important;opacity:.92}
+#appHeader .hbtns{margin-left:auto;display:flex;gap:6px;flex:none}
+#appHeader .hbtn{background:rgba(255,255,255,.18)!important;color:#fff!important;border:0!important;border-radius:12px;padding:8px 10px!important;font-size:12px!important;font-weight:900;cursor:pointer;white-space:nowrap}
+/* buletin ctrl putih persis preview, bukan bar navy */
+.buletin-ctrl{background:#fff!important}
+.dots button{background:#cbd5e1!important}
+.dots button.on{background:#f26d21!important}
+/* beranda persis preview: Halo + muted + stats */
+.pv h2{font-size:17px;margin:4px 0 4px}
+</style>
 </head>
 <body class="antialiased selection:bg-purple-600 selection:text-white">
 
@@ -774,30 +793,17 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
     </div>
 
     <!-- Top App Header -->
-    <header id="appHeader" class="hidden safe-top px-3.5 pb-3 border-b flex items-center justify-between gap-2 shrink-0 z-20 shadow-md" style="background-color:#0F172A; border-color:#1E293B;">
-      <div class="flex items-center gap-2.5 min-w-0 flex-1">
-        <div class="logo-wrap w-10 h-10 rounded-xl flex items-center justify-center border shrink-0 shadow-inner overflow-hidden" style="background-color:#192742; border-color:rgba(56,189,248,0.45);">
-          <img id="headerLogoImg" src="logo-app.png" alt="Exceed Express" class="w-full h-full object-cover" />
+    <header id="appHeader" class="hidden safe-top shrink-0 z-20">
+      <div class="toprow">
+        <div class="topkiri">
+          <b id="headerShopTitle">Mitra Olshop</b>
+          <span class="topstatus"><span id="headerShopIdBadge">OLS</span><span id="syncStatusText">Online - Live Real-Time</span></span>
         </div>
-        <div class="min-w-0 flex-1">
-          <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span id="headerShopTitle">Mitra Olshop</span></div>
-          <div class="text-[11px] text-emerald-400 font-bold flex items-center gap-1.5 mt-0.5 min-w-0">
-            <span id="headerShopIdBadge">OLS</span>
-            <span id="syncStatusText">Online - Live Real-Time</span>
-          </div>
+        <div class="hbtns">
+          <button id="headerInstallAppBtn" type="button" onclick="handleBrowserInstallClick()" title="Pasang ke Layar Utama" class="hbtn"><span>📲</span></button>
+          <button type="button" onclick="syncFromGoogleScript(false)" title="Sinkronisasi Data" class="hbtn"><span>Sync</span></button>
+          <button type="button" onclick="logoutOlshop()" title="Keluar Akun" class="hbtn">Keluar</button>
         </div>
-      </div>
-
-      <div class="flex items-center gap-1.5 shrink-0">
-        <button id="headerInstallAppBtn" type="button" onclick="handleBrowserInstallClick()" title="Pasang ke Layar Utama" class="hbtn">
-          <span>📲</span>
-        </button>
-        <button type="button" onclick="syncFromGoogleScript(false)" title="Sinkronisasi Data" class="hbtn">
-<span>Sync</span>
-        </button>
-        <button type="button" onclick="logoutOlshop()" title="Keluar Akun" class="hbtn">
-Keluar
-        </button>
       </div>
     </header>
 
@@ -2923,7 +2929,7 @@ Keluar
       const diLacak = state.activeTab === "olshop_track";
       const stat = (filter, angka, label, oranye) =>
         `<button type="button" class="stat ${oranye ? 'oranye' : ''} ${diLacak && sf === filter ? 'aktif' : ''}" onclick="state.activeTab='olshop_track';setTrackStatusFilter('${filter}')"><b>${angka}</b><span>${label}</span></button>`;
-      return `<div class="stats">${stat('ALL', totalAllPkgs, 'TOTAL PAKET', false)}${stat('SIAP ANTAR', siap, 'SIAP ANTAR', true)}${stat('SUKSES', sukses, 'SUKSES', false)}${stat('PENDING', pend, 'PENDING', false)}${stat('CANCEL', canc, 'CANCEL', false)}</div>`;
+      return `<div class="stats">${stat('ALL', totalAllPkgs, 'TOTAL PAKET', false)}${stat('SIAP ANTAR', siap, 'SIAP ANTAR', diLacak)}${stat('SUKSES', sukses, 'SUKSES', false)}${stat('PENDING', pend, 'PENDING', false)}${stat('CANCEL', canc, 'CANCEL', false)}</div>`;
     }
     function findCourierProfile(identifier) {
       const raw = String(identifier || "").trim().toLowerCase();
@@ -3210,7 +3216,7 @@ Keluar
             <div style="margin-top:14px">${summaryStripHtml}</div>
             <div class="formcard" style="margin-top:14px">
               <div class="muted" style="font-weight:900">ESTIMASI SETORAN BERSIH</div>
-              <div class="big">${rupiah(netSetoran)}</div>
+              <div class="big">${rupiah(netSetoran).replace("Rp ","Rp")}</div>
               <div class="muted">${totalAllPkgs} paket • Setoran barang +${rupiah(hakBarang)} • Minus ongkir -${rupiah(potongTfOlshop)}</div>
               <button type="button" class="btn2" onclick="switchTab('olshop_rekap')">💰 Lihat Setoran &amp; Rekap</button>
             </div>
@@ -3347,7 +3353,7 @@ Keluar
             ${renderCalendarRangeBar('rekap')}
             <div class="formcard">
               <div class="muted" style="font-weight:900">ESTIMASI SETORAN BERSIH</div>
-              <div class="big">${rupiah(netSetoran)}</div>
+              <div class="big">${rupiah(netSetoran).replace("Rp ","Rp")}</div>
               <div class="muted">📅 Rentang Rekapan: ${esc(rentangLabel)}</div>
               <table class="setor">
                 <tr><td>TOTAL PAKET</td><td>${totalAllPkgs} Pkt</td></tr>
