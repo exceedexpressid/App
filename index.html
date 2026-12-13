@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="preview-persis-v4-20261214">
+  <meta name="portal-versi" content="preview-persis-v5-20261214">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -813,6 +813,14 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
 #appHeader.hidden{display:none!important}
 /* tombol persis preview: solid, tidak pudar saat belum lengkap */
 .btn:disabled{opacity:1!important}
+</style>
+<style id="garis-tabel-rekapan-v5-20261214">
+/* garis tabel rekapan jelas semua sel */
+.rekap-scroll{border:2px solid #64748b}
+.rekap-rinci th{border:1.5px solid #7d95b5}
+.rekap-rinci td{border:1.5px solid #8aa0b8}
+.rekap-ringkas td{border:1.5px solid #8aa0b8}
+.rekap-olshop{border:1.5px solid #8aa0b8}
 </style>
 </head>
 <body class="antialiased selection:bg-purple-600 selection:text-white">
@@ -4263,8 +4271,8 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
       cols.forEach(c => {
         ctx.fillStyle = "#0B2A5B";
         ctx.fillRect(curX, tableY, c.w, tableHeadH);
-        ctx.strokeStyle = "#0B2A5B";
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = "#7D95B5";
+        ctx.lineWidth = 2;
         ctx.strokeRect(curX, tableY, c.w, tableHeadH);
 
         ctx.font = "800 12px Inter, sans-serif";
@@ -4284,7 +4292,8 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
         const totalTableW = cols.reduce((a, b) => a + b.w, 0);
         ctx.fillStyle = "#FFFFFF";
         ctx.fillRect(tableX, curY, totalTableW, 54);
-        ctx.strokeStyle = "#1E293B";
+        ctx.strokeStyle = "#64748B";
+        ctx.lineWidth = 1.8;
         ctx.strokeRect(tableX, curY, totalTableW, 54);
         ctx.font = "italic 600 13px Inter, sans-serif";
         ctx.fillStyle = "#64748B";
@@ -4320,8 +4329,8 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
           cols.forEach((c, cIdx) => {
             ctx.fillStyle = "#FFFFFF";
             ctx.fillRect(cx, curY, c.w, rh);
-            ctx.strokeStyle = "#1E293B";
-            ctx.lineWidth = 1.2;
+            ctx.strokeStyle = "#64748B";
+            ctx.lineWidth = 1.8;
             ctx.strokeRect(cx, curY, c.w, rh);
 
             const valStr = cells[cIdx];
