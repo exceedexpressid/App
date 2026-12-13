@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="preview-persis-v5-20261214">
+  <meta name="portal-versi" content="preview-persis-v6-20261214">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -3088,7 +3088,7 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
       const shop = state.activeShop || "Mitra Olshop";
       const lokasi = state.pickupDraft.lokasi || state.activeShopLokasi || "-";
       const msg = `Halo Kurir *${courierName || "Exceed Express"}*, saya dari Olshop *${shop}* (${idJemput || "Jemput Paket"}).\nLokasi jemput: ${lokasi}.\nDitunggu penjemputannya ya, terima kasih! 🙏`;
-      openWhatsAppUrlSafely("https://wa.me/" + cleanWa + "?text=" + encodeURIComponent(msg));
+      pilihWaApp(cleanWa, msg, "WA Kurir " + (courierName || ""));
     }
 
     function callCourierPhone(phoneDisplay) {
@@ -3195,7 +3195,7 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
     function chatWaCsPaket(pkgId) {
       const pkg = (db.packages || []).find(p => String(p.packageId || "").trim() === String(pkgId || "").trim());
       const msg = "Halo CS Exceed Express, saya mitra " + (state.activeShop || "") + " (" + (state.activeOlshopId || "") + "). Mau tanya paket " + pkgId + (pkg ? " penerima " + (pkg.customerName || "") + " (" + (pkg.areaAntar || pkg.address || "") + "), status " + (pkg.status || "") : "") + ".";
-      openWhatsAppUrlSafely("https://wa.me/628215006669?text=" + encodeURIComponent(msg));
+      pilihWaApp("628215006669", msg, "WA CS Exceed Express");
     }
     function chatWaKurirPaket(pkgId) {
       const pkg = (db.packages || []).find(p => String(p.packageId || "").trim() === String(pkgId || "").trim());
@@ -3205,7 +3205,7 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
       if (!cleanWa) { showToast("⚠️ Nomor WA kurir belum terdaftar di data sheet!", "#DC2626"); return; }
       const nama = profile.nama || (pkg && pkg.kurirNama) || "Kurir Exceed";
       const msg = "Halo Kak " + nama + ", saya mitra " + (state.activeShop || "") + " (" + (state.activeOlshopId || "") + "). Paket " + pkgId + (pkg ? " penerima " + (pkg.customerName || "") + ", alamat " + (pkg.address || "") + ", status " + (pkg.status || "") : "") + ".";
-      openWhatsAppUrlSafely("https://wa.me/" + cleanWa + "?text=" + encodeURIComponent(msg));
+      pilihWaApp(cleanWa, msg, "WA Kurir " + nama);
     }
 
     function renderApp(shake = false) {
@@ -4868,5 +4868,79 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
     }
     try { syncFromGoogleScript(true); } catch (e) {}
   </script>
+
+<script id="pilihan-wa-biasa-bisnis-20261214">
+/* Pilihan WhatsApp biasa / WhatsApp Business sebelum membuka chat WA CS & WA Kurir.
+   Android: intent dipaksa ke package com.whatsapp / com.whatsapp.w4b, fallback wa.me.
+   iOS: whatsapp:// / whatsapp-business://, fallback wa.me bila app tidak terbuka.
+   Desktop/lainnya: wa.me. */
+var __pendingWaPilihan = null;
+function pilihWaApp(phone, msg, label) {
+  var n = String(phone || '').replace(/[^0-9]/g, '');
+  if (n.charAt(0) === '0') n = '62' + n.slice(1);
+  if (!n) return;
+  __pendingWaPilihan = { phone: n, msg: String(msg || ''), label: label || 'WhatsApp' };
+  var old = document.getElementById('waPilihanOverlay');
+  if (old) old.remove();
+  var ov = document.createElement('div');
+  ov.id = 'waPilihanOverlay';
+  ov.setAttribute('style', 'position:fixed;inset:0;z-index:99999;background:rgba(2,12,27,.62);display:flex;align-items:flex-end;justify-content:center;font-family:inherit');
+  ov.innerHTML =
+    '<div style="background:#fff;width:100%;max-width:480px;border-radius:22px 22px 0 0;padding:20px 18px calc(18px + env(safe-area-inset-bottom));box-shadow:0 -12px 40px rgba(0,0,0,.35)">' +
+      '<div style="width:44px;height:5px;border-radius:99px;background:#cbd5e1;margin:0 auto 14px"></div>' +
+      '<div style="font-size:18px;font-weight:900;color:#0b2a5b;text-align:center">Pilih WhatsApp</div>' +
+      '<div style="font-size:13px;color:#64748b;text-align:center;margin:4px 0 16px">Chat ' + __pendingWaPilihan.label.replace(/</g,'&lt;') + ' &bull; +' + n + '</div>' +
+      '<button type="button" onclick="bukaWaAppPilihan(\'biasa\')" style="width:100%;border:0;border-radius:16px;padding:16px;margin-bottom:10px;background:#25d366;color:#052e16;font-size:16px;font-weight:900;cursor:pointer">💬 WhatsApp Biasa</button>' +
+      '<button type="button" onclick="bukaWaAppPilihan(\'bisnis\')" style="width:100%;border:0;border-radius:16px;padding:16px;margin-bottom:10px;background:#075e54;color:#fff;font-size:16px;font-weight:900;cursor:pointer">🏢 WhatsApp Business</button>' +
+      '<button type="button" onclick="tutupPilihanWa()" style="width:100%;border:0;border-radius:16px;padding:14px;background:#eef2f7;color:#0b2a5b;font-size:15px;font-weight:800;cursor:pointer">Batal</button>' +
+    '</div>';
+  ov.addEventListener('click', function (e) { if (e.target === ov) tutupPilihanWa(); });
+  document.body.appendChild(ov);
+}
+function tutupPilihanWa() {
+  var ov = document.getElementById('waPilihanOverlay');
+  if (ov) ov.remove();
+  __pendingWaPilihan = null;
+}
+function bukaWaAppPilihan(jenis) {
+  var p = __pendingWaPilihan;
+  tutupPilihanWa();
+  if (!p) return;
+  var teks = encodeURIComponent(p.msg);
+  var waMe = 'https://wa.me/' + p.phone + (p.msg ? '?text=' + teks : '');
+  var ua = navigator.userAgent || '';
+  var isAndroid = /Android/i.test(ua);
+  var isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isAndroid) {
+    var pkg = jenis === 'bisnis' ? 'com.whatsapp.w4b' : 'com.whatsapp';
+    window.location.href = 'intent://send?phone=' + p.phone + '&text=' + teks +
+      '#Intent;scheme=whatsapp;package=' + pkg +
+      ';S.browser_fallback_url=' + encodeURIComponent(waMe) + ';end';
+    return;
+  }
+  if (isIos) {
+    var scheme = jenis === 'bisnis' ? 'whatsapp-business://send' : 'whatsapp://send';
+    var mulai = Date.now();
+    window.location.href = scheme + '?phone=' + p.phone + '&text=' + teks;
+    setTimeout(function () {
+      if (!document.hidden && Date.now() - mulai < 3000) window.location.href = waMe;
+    }, 1600);
+    return;
+  }
+  window.open(waMe, '_blank', 'noopener,noreferrer');
+}
+/* Tautan wa.me statis (mis. Hubungi CS di login) ikut diberi pilihan. */
+document.addEventListener('click', function (e) {
+  var a = e.target && e.target.closest ? e.target.closest('a[href^="https://wa.me/"]') : null;
+  if (!a) return;
+  try {
+    var u = new URL(a.getAttribute('href'));
+    var phone = u.pathname.replace(/[^0-9]/g, '');
+    if (!phone) return;
+    e.preventDefault();
+    pilihWaApp(phone, u.searchParams.get('text') || '', 'CS Exceed Express');
+  } catch (err) {}
+}, true);
+</script>
 </body>
 </html>
