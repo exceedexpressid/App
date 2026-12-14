@@ -2328,7 +2328,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       state.inputDraft.fotoBase64 = "";
       state.inputDraft.rawPhotoBase64 = "";
       renderApp();
-      showToast("Foto paket dihapus (Opsional)", "#64748B");
+      showToast("Foto paket dihapus — foto wajib diunggah dulu sebelum submit", "#B91C1C");
     }
 
     // =========================================================================
@@ -2812,7 +2812,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       return list;
     }
 
-    function isOlshopInputComplete() {
+    function hasOlshopDraftPhoto() {
+      const d = state.inputDraft;
+      return String(d.fotoBase64 || "").startsWith("data:image");
+    }
+
+    function isOlshopInputFieldsComplete() {
       const d = state.inputDraft;
       return (
         d.customerName.trim() !== "" &&
@@ -2822,6 +2827,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         d.zonaId.trim() !== "" &&
         d.ongkirDasarStr.trim() !== ""
       );
+    }
+
+    function isOlshopInputComplete() {
+      return isOlshopInputFieldsComplete() && hasOlshopDraftPhoto();
     }
 
     function isPickupFormComplete() {
@@ -2852,7 +2861,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           const ok = isOlshopInputComplete();
           const targetText = ok
             ? `SUBMIT PAKET (${tStr})`
-            : "LENGKAPI PENERIMA, ALAMAT & AREA";
+            : (isOlshopInputFieldsComplete() && !hasOlshopDraftPhoto()
+              ? "FOTO PAKET WAJIB DIUNGGAH DULU"
+              : "LENGKAPI PENERIMA, ALAMAT & AREA");
           if (btn.disabled !== !ok) btn.disabled = !ok;
           btn.style.backgroundColor = ok ? "#9333EA" : "#334155";
           btn.style.opacity = ok ? "1" : "0.65";
@@ -3467,13 +3478,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
             <h2>➕ Input Paket Baru</h2>
             <div class="muted">Data otomatis terkirim ke kurir area • Status: <b>SIAP ANTAR</b></div>
             <div class="formcard" style="margin-top:12px">
-              <label class="foto-atas-label"><img class=ikon-ai data-ikon=kamera alt=> Foto Paket (Opsional) — Watermark Otomatis</label>
+              <label class="foto-atas-label"><img class=ikon-ai data-ikon=kamera alt=> Foto Paket* — Wajib Diunggah, Watermark Otomatis</label>
               <input id="olshopCameraInput" type="file" accept="image/*" capture="environment" onchange="handleOlshopPhotoSelect(event)" class="hidden">
               <input id="olshopGalleryInput" type="file" accept="image/*" onchange="handleOlshopPhotoSelect(event)" class="hidden">
               ${d.fotoBase64 ? `
                 <img id="draftWatermarkedPreviewImg" src="${d.fotoBase64}" alt="Foto Watermarked" style="width:100%;max-height:288px;object-fit:contain;border-radius:12px;cursor:pointer" onclick="openDraftPhotoModal()">
-                <div class="aksi kotak-foto"><button type="button" onclick="requestCameraAndOpen()"><img class=ikon-ai data-ikon=kamera alt=><span>Buka Kamera</span><small>Kamera Langsung</small></button><button type="button" onclick="document.getElementById('olshopGalleryInput').click()"><img class=ikon-ai data-ikon=galeri alt=><span>Pilih Galeri</span><small>Upload Gambar</small></button></div>` : `
-                <div class="aksi kotak-foto"><button type="button" onclick="requestCameraAndOpen()"><img class=ikon-ai data-ikon=kamera alt=><span>Buka Kamera</span><small>Kamera Langsung</small></button><button type="button" onclick="document.getElementById('olshopGalleryInput').click()"><img class=ikon-ai data-ikon=galeri alt=><span>Pilih Galeri</span><small>Upload Gambar</small></button></div>`}
+                <div class="aksi kotak-foto"><button type="button" onclick="requestCameraAndOpen()"><img class=ikon-ai data-ikon=kamera alt=><span>Buka Kamera</span><small>Kamera Langsung</small></button><button type="button" onclick="document.getElementById('olshopGalleryInput').click()"><img class=ikon-ai data-ikon=galeri alt=><span>Pilih Galeri</span><small>Upload Gambar</small></button><button type="button" class="hapus-foto" onclick="removeOlshopPhoto()"><span>Hapus Foto</span></button></div>` : `
+                <div class="aksi kotak-foto"><button type="button" onclick="requestCameraAndOpen()"><img class=ikon-ai data-ikon=kamera alt=><span>Buka Kamera</span><small>Kamera Langsung</small></button><button type="button" onclick="document.getElementById('olshopGalleryInput').click()"><img class=ikon-ai data-ikon=galeri alt=><span>Pilih Galeri</span><small>Upload Gambar</small></button></div>
+                <div class="muted" id="fotoWajibHint" style="margin-top:8px;color:#B91C1C;font-weight:800">Foto paket wajib diunggah dulu sebelum submit.</div>`}
               <div class="muted" style="margin-top:12px">Pengirim (${esc(state.activeShop)}) • <b style="color:#14803d">✓ MITRA AKTIF</b></div>
               <label>Nama Penerima*</label>
               <input type="text" value="${esc(d.customerName)}" oninput="state.inputDraft.customerName=this.value; scheduleLiveFormRefresh();" placeholder="Nama pembeli..." required>
@@ -3499,7 +3511,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
               </div>
               <div class="calc">Harga Barang: <b id="calcHargaLbl">${rupiah(h)}</b><br>Ongkir Dasar (Auto Zona): <b id="calcDasarLbl">${rupiah(o)}</b><br>Ongkir Volume: <b id="calcVolLbl">${rupiah(v)}</b><br><span class="total">TOTAL TAGIHAN COD: <span id="calcTotalLbl">${rupiah(tot)}</span></span></div>
               <button id="btnSubmitOlshopPkg" type="button" class="btn" onclick="submitOlshopPackage()" ${canSub ? '' : 'disabled'}>
-                ${canSub ? `SUBMIT PAKET (${rupiah(tot)})` : 'LENGKAPI PENERIMA, ALAMAT & AREA'}
+                ${canSub ? `SUBMIT PAKET (${rupiah(tot)})` : (isOlshopInputFieldsComplete() && !hasOlshopDraftPhoto() ? 'FOTO PAKET WAJIB DIUNGGAH DULU' : 'LENGKAPI PENERIMA, ALAMAT & AREA')}
               </button>
             </div>
           </div>
@@ -3613,6 +3625,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       container.scrollTop = prevScrollTop;
     }
     function finalizeAndSubmitOlshopPackage(finalFotoBase64) {
+      if (!String(finalFotoBase64 || state.inputDraft.fotoBase64 || "").startsWith("data:image")) {
+        showToast("⚠️ Foto paket wajib diunggah dulu", "#991B1B");
+        return;
+      }
       const d = state.inputDraft;
       const validAreas = getValidCourierAreas();
       const kr = validAreas.find(k => String(k.area).trim() === d.areaName);
@@ -3731,6 +3747,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function submitOlshopPackage() {
+      if (!hasOlshopDraftPhoto()) {
+        showToast("⚠️ Foto paket wajib diunggah dulu", "#991B1B");
+        return;
+      }
       if (!isOlshopInputComplete()) {
         showToast("⚠️ Semua kolom bertanda * wajib diisi!", "#991B1B");
         return;
