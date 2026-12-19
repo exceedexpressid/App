@@ -3080,7 +3080,17 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
       loginSedangProses = true;
       const btn = document.getElementById("btnLoginPortal");
-      if (btn) { btn.disabled = true; btn.textContent = "MEMERIKSA KE SERVER..."; }
+      const mulaiLogin = Date.now();
+      const tickLogin = () => {
+        const b = document.getElementById("btnLoginPortal");
+        if (!b) return;
+        const dtk = Math.floor((Date.now() - mulaiLogin) / 1000);
+        b.disabled = true;
+        b.textContent = dtk < 8 ? "MEMERIKSA KE SERVER..."
+          : "MEMERIKSA KE SERVER... " + dtk + " dtk (server lambat, jangan ditutup)";
+      };
+      tickLogin();
+      const timerLogin = setInterval(tickLogin, 1000);
       hapusTokenPortal(); // token lama tidak ikut request login
       let res = null;
       let jaringanGagal = false;
@@ -3100,14 +3110,24 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           kandidat = [ketik, "0" + inti, inti, "62" + inti]
             .filter((v, i, a) => v && a.indexOf(v) === i);
         }
-        for (const kred of kandidat) {
-          res = await apiPortalPost({
+        // v20: kandidat dicoba PARALEL, bukan berurutan. Server live
+        // 19 Des 2026 ~25 dtk/percobaan; berurutan = ~50 dtk dan timeout
+        // percobaan pertama membatalkan format berikutnya (OLE-187 stuck
+        // "MEMERIKSA KE SERVER"). Yang pertama diterima server menang;
+        // gagal jaringan satu kandidat tidak membatalkan kandidat lain.
+        const hasil = await Promise.all(kandidat.map(kred =>
+          apiPortalPost({
             action: "loginToken", role: "olshop",
             id: inputIdRaw, password: kred
-          }, 30000);
-          if (!(res && res.kode === "LOGIN_GAGAL")) break;
-        }
+          }, 60000).then(r => ({ r })).catch(e => ({ e }))
+        ));
+        const sukses = hasil.find(h => h.r && h.r.ok && h.r.token);
+        const berkode = hasil.find(h => h.r && h.r.kode && h.r.kode !== "LOGIN_GAGAL");
+        const gagal = hasil.find(h => h.r && h.r.kode === "LOGIN_GAGAL");
+        res = (sukses && sukses.r) || (berkode && berkode.r) || (gagal && gagal.r) || null;
+        jaringanGagal = !res;
       } catch (e) { jaringanGagal = true; }
+      clearInterval(timerLogin);
       loginSedangProses = false;
 
       if (res && res.ok && res.token) {
