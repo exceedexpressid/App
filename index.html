@@ -3066,6 +3066,19 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       });
     }
 
+    let syncAwalRetry = 0;
+    function tampilLoadingSyncPortal() {
+      if (document.getElementById("loadingLoginPortal")) return;
+      const o = document.createElement("div");
+      o.id = "loadingLoginPortal";
+      o.setAttribute("role", "status");
+      o.innerHTML = '<div class="kotak"><div class="jalan"><div class="motor">\u{1F6F5}</div><div class="garis"></div></div><div class="putar"></div><h3>Memuat paket toko\u2026</h3><p>Data paket sedang diambil dari server. Jangan tutup halaman ini.</p><div class="bar"><i></i></div></div>';
+      document.body.appendChild(o);
+    }
+    function sembunyiLoadingSyncPortal() {
+      const o = document.getElementById("loadingLoginPortal");
+      if (o) o.remove();
+    }
     function selesaikanLoginPortal(idOlshop, namaOlshop, phone, lokasi) {
       state.isLoggedIn = true;
       state.activeOlshopId = idOlshop;
@@ -3079,7 +3092,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       saveSession();
       renderApp();
       showToast("✓ Selamat datang, " + state.activeShop, "#065F46");
-      try { triggerRealtimeSyncNow(); } catch (e) {}
+      firstDownloadDone = false;
+      syncAwalRetry = 0;
+      tampilLoadingSyncPortal();
+      try { triggerRealtimeSyncNow(); } catch (e) { sembunyiLoadingSyncPortal(); }
     }
 
     async function submitOlshopLogin() {
@@ -3292,11 +3308,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function getMyShopPackages() {
       if (!state.activeShop) return [];
-      const activeNorm = state.activeShop.trim().toLowerCase();
+      const activeNorm = state.activeShop.trim().toLowerCase().replace(/\s+/g, " ");
+      const idNorm = String(state.activeOlshopId || "").trim().toLowerCase();
       return (db.packages || []).filter(p => {
+        const pid = String(p.olshopId || p.idOlshop || "").trim().toLowerCase();
+        if (pid && idNorm) return pid === idNorm;
         return (
-          String(p.olshopName || "").trim().toLowerCase() === activeNorm ||
-          String(p.namaOlshop || "").trim().toLowerCase() === activeNorm
+          String(p.olshopName || "").trim().toLowerCase().replace(/\s+/g, " ") === activeNorm ||
+          String(p.namaOlshop || "").trim().toLowerCase().replace(/\s+/g, " ") === activeNorm
         );
       });
     }
@@ -5292,6 +5311,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function finishSyncSuccess(hasChanged, silent) {
+      sembunyiLoadingSyncPortal();
       const wasFirstDownload = !firstDownloadDone;
       firstDownloadDone = true;
       sheetLoaded = true;
@@ -5322,6 +5342,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function finishSyncFailure(silent) {
+      if (!firstDownloadDone && state.isLoggedIn && syncAwalRetry < 1) {
+        syncAwalRetry++;
+        setTimeout(() => { try { syncFromGoogleScript(true); } catch (e) {} }, 2000);
+        return;
+      }
+      sembunyiLoadingSyncPortal();
       updateHeaderSyncBadge(navigator.onLine, navigator.onLine ? "Online • Menyambung Ulang..." : "Offline • Mode Lokal");
       if (!silent) showToast("Gagal menyambung ke server. Cek internet Anda.", "#DC2626");
       scheduleNextRealtimeSync(syncBackoffMs);
@@ -5348,7 +5374,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const syncBody = new URLSearchParams();
       syncBody.append("action", "getInitData");
       tambahAuthPortal(syncBody);
-      fetchWithTimeout(GOOGLE_SCRIPT_EXEC_URL, 45000, {
+      fetchWithTimeout(GOOGLE_SCRIPT_EXEC_URL, 60000, {
         method: "POST", body: syncBody,
         headers: { "Content-Type": "application/x-www-form-urlencoded" }
       })
