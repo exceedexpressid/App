@@ -486,7 +486,25 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
   .sm\:grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
   .sm\:grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
-  </style>
+  
+/* v21 animasi loading login Portal */
+#loadingLoginPortal{position:fixed;inset:0;z-index:10010;display:flex;align-items:center;justify-content:center;background:rgba(7,17,38,.72);backdrop-filter:blur(3px);padding:24px;box-sizing:border-box}
+#loadingLoginPortal .kotak{background:#fff;border-radius:22px;padding:28px 24px 24px;max-width:340px;width:100%;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.35);font-family:inherit}
+#loadingLoginPortal .jalan{position:relative;height:64px;margin:0 auto 10px;overflow:hidden}
+#loadingLoginPortal .motor{position:absolute;left:0;bottom:14px;font-size:44px;line-height:1;animation:motorJalan 1.6s ease-in-out infinite alternate}
+#loadingLoginPortal .garis{position:absolute;left:0;right:0;bottom:8px;height:4px;border-radius:99px;background:repeating-linear-gradient(90deg,#f97316 0 18px,transparent 18px 34px);animation:garisJalan .55s linear infinite}
+@keyframes motorJalan{from{transform:translateX(0) translateY(0)}50%{transform:translateX(120px) translateY(-4px)}to{transform:translateX(240px) translateY(0)}}
+@keyframes garisJalan{from{background-position:0 0}to{background-position:-34px 0}}
+#loadingLoginPortal .putar{width:46px;height:46px;margin:2px auto 12px;border-radius:50%;border:5px solid #fed7aa;border-top-color:#ea580c;animation:putarLogin .8s linear infinite}
+@keyframes putarLogin{to{transform:rotate(360deg)}}
+#loadingLoginPortal h3{margin:0 0 6px;font-size:19px;color:#0f2a52}
+#loadingLoginPortal p{margin:0;color:#475569;font-size:14px;line-height:1.45}
+#loadingLoginPortal .bar{height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden;margin:16px 0 10px}
+#loadingLoginPortal .bar i{display:block;height:100%;width:42%;border-radius:99px;background:linear-gradient(90deg,#f97316,#facc15);animation:barLogin 1.15s ease-in-out infinite}
+@keyframes barLogin{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}
+#loadingLoginPortal .detik{font-weight:800;color:#ea580c}
+@media (prefers-reduced-motion:reduce){#loadingLoginPortal .motor,#loadingLoginPortal .garis,#loadingLoginPortal .putar,#loadingLoginPortal .bar i{animation-duration:2.4s}}
+</style>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
   <style>
     * {
@@ -3081,13 +3099,30 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       loginSedangProses = true;
       const btn = document.getElementById("btnLoginPortal");
       const mulaiLogin = Date.now();
+      const tampilLoadingLogin = () => {
+        if (document.getElementById("loadingLoginPortal")) return;
+        const o = document.createElement("div");
+        o.id = "loadingLoginPortal";
+        o.setAttribute("role", "status");
+        o.setAttribute("aria-live", "polite");
+        o.innerHTML = '<div class="kotak"><div class="jalan"><div class="motor">\u{1F6F5}</div><div class="garis"></div></div><div class="putar"></div><h3>Memeriksa ke server\u2026</h3><p>Login sedang diproses. Jangan tutup halaman ini.</p><div class="bar"><i></i></div><p class="detik" id="detikLoadingLogin">0 detik</p></div>';
+        document.body.appendChild(o);
+      };
+      const sembunyiLoadingLogin = () => {
+        const o = document.getElementById("loadingLoginPortal");
+        if (o) o.remove();
+      };
+      tampilLoadingLogin();
       const tickLogin = () => {
-        const b = document.getElementById("btnLoginPortal");
-        if (!b) return;
         const dtk = Math.floor((Date.now() - mulaiLogin) / 1000);
-        b.disabled = true;
-        b.textContent = dtk < 8 ? "MEMERIKSA KE SERVER..."
-          : "MEMERIKSA KE SERVER... " + dtk + " dtk (server lambat, jangan ditutup)";
+        const b = document.getElementById("btnLoginPortal");
+        if (b) {
+          b.disabled = true;
+          b.textContent = dtk < 8 ? "MEMERIKSA KE SERVER..."
+            : "MEMERIKSA KE SERVER... " + dtk + " dtk (server lambat, jangan ditutup)";
+        }
+        const d = document.getElementById("detikLoadingLogin");
+        if (d) d.textContent = dtk + " detik" + (dtk >= 8 ? " \u00b7 server lambat, tetap tunggu" : "");
       };
       tickLogin();
       const timerLogin = setInterval(tickLogin, 1000);
@@ -3128,6 +3163,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         jaringanGagal = !res;
       } catch (e) { jaringanGagal = true; }
       clearInterval(timerLogin);
+      sembunyiLoadingLogin();
       loginSedangProses = false;
 
       if (res && res.ok && res.token) {
