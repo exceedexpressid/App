@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="preview-persis-v9-foto-atas-back-sync-20261214">
+  <meta name="portal-versi" content="v25-20261220">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -924,7 +924,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       <div class="toprow">
         <div class="topkiri">
           <b id="headerShopTitle">Mitra Olshop</b>
-          <span class="topstatus"><span id="headerShopIdBadge">OLS</span><span id="syncDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" style="display:inline-block"></span><span id="syncStatusText">Online - Live Real-Time</span></span>
+          <span class="topstatus"><span id="headerShopIdBadge">OLS</span><span id="syncDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" style="display:inline-block"></span><span id="syncStatusText">Online - Live Real-Time</span><span id="outboxBadge" class="hidden" style="margin-left:6px;padding:1px 7px;border-radius:999px;background:rgba(245,158,11,.18);color:#FBBF24;border:1px solid rgba(245,158,11,.5);font-size:10px;font-weight:900;white-space:nowrap"></span></span>
         </div>
         <div class="hbtns">
           <button id="headerInstallAppBtn" type="button" onclick="handleBrowserInstallClick()" title="Pasang ke Layar Utama" class="hbtn"><span><img class=ikon-ai data-ikon=download alt=></span></button>
@@ -1213,6 +1213,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
     function paksaLoginUlang(pesan) {
       hapusTokenPortal();
+      // Cache privat akun ini (foto, snapshot status, log GPS, confirmed)
+      // tidak boleh tertinggal untuk akun berikutnya di HP yang sama.
+      // Foto outbox dipertahankan di dalam bersihkanCachePrivatPortal.
+      try { bersihkanCachePrivatPortal(); } catch (e) {}
+      state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "", keterangan: "", fotoBase64: "" };
+      state.pickupDraft = { lokasi: "", estimasi: "", hp: "", koordinatGps: "", kloter: 1 };
+      state.searchQuery = ""; state.startDate = ""; state.endDate = "";
+      state.statusFilter = "ALL"; state.trackPage = 1; state.activeTab = "olshop_home";
       state.isLoggedIn = false;
       state.activeOlshopId = ""; state.activeShop = "";
       state.activeShopPhone = ""; state.activeShopLokasi = "";
@@ -1616,28 +1624,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     const DEFAULT_DB = {
-      kurirs: [
-        { id: "akey51180@gmail.com", kodeUser: "KE010", nama: "Arthur", area: "Abepura", phone: "081240001001" },
-        { id: "chrisye.m@gmail.com", kodeUser: "KE014", nama: "Chris", area: "Waena", phone: "081240001002" },
-        { id: "brian.p@gmail.com", kodeUser: "KE012", nama: "Brian", area: "Tanah Hitam", phone: "081240001003" },
-        { id: "hamdan.p@gmail.com", kodeUser: "KE007", nama: "Hamdan", area: "Entrop", phone: "081240001004" },
-        { id: "agoy.s@gmail.com", kodeUser: "KE015", nama: "Agoy", area: "Sentani", phone: "081240001005" },
-        { id: "exceedexpress.id@gmail.com", kodeUser: "KE00100", nama: "Exceed Express", area: "Semua Area (Admin)", phone: "081240000000" }
-      ],
-      zonas: [
-        { id: "TRF001", nama: "KODYA JAYAPURA", harga: 10000 },
-        { id: "TRF002", nama: "ABEPURA", harga: 13000 },
-        { id: "TRF003", nama: "KOTARAJA", harga: 13000 },
-        { id: "TRF004", nama: "ENTROP", harga: 10000 },
-        { id: "TRF005", nama: "WAENA", harga: 15000 },
-        { id: "TRF006", nama: "SENTANI KOTA", harga: 20000 }
-      ],
-      olshops: [
-        { id: "OLE-001", nama: "abdul", alamat: "pasar baru", phone: "082148617994" },
-        { id: "OLE-002", nama: "Aisyah Hijab Jayapura", alamat: "Waena Perumnas 3", phone: "081298765432" },
-        { id: "OLE-003", nama: "Papua Gadget Store", alamat: "Abepura Depan Saga", phone: "085244112233" },
-        { id: "OLE-004", nama: "Sentani Herbal Nature", alamat: "Sentani Kota Jalur 2", phone: "081377889900" }
-      ],
+      kurirs: [],
+      zonas: [],
+      olshops: [],
       packages: [],
       jemputans: []
     };
@@ -1719,6 +1708,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
             // Token kedaluwarsa (tgl 1 00.00 WIT) atau sesi versi lama
             // sebelum token: wajib login ulang, jangan tampil data lama.
             hapusTokenPortal();
+            try { bersihkanCachePrivatPortal(); } catch (e2) {}
+            try {
+              db = JSON.parse(JSON.stringify(DEFAULT_DB));
+              saveSharedDb();
+            } catch (e2) {}
             try { localStorage.removeItem(SESSION_STORAGE_KEY); } catch (e2) {}
             state.loginError = statusToken === "kedaluwarsa"
               ? "Sesi login kedaluwarsa (token mati tiap tanggal 1 pukul 00.00 WIT). Silakan login ulang."
@@ -1908,19 +1902,59 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     // saat online/login/sync sukses. Tanpa ini paket lokal hanya bertahan
     // grace 24 jam lalu hilang tanpa pernah sampai server. Id resi/jemput
     // yang sama dipakai ulang: server dedupe per id, bukan dobel baru.
+    let outboxStorageError = false;
     function muatOutbox() {
       try {
-        const parsed = JSON.parse(localStorage.getItem(OUTBOX_STORAGE_KEY) || "[]");
+        const raw = localStorage.getItem(OUTBOX_STORAGE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
         return Array.isArray(parsed) ? parsed : [];
-      } catch (e) { return []; }
+      } catch (e) { outboxStorageError = true; return []; }
     }
+    // false = localStorage gagal (penuh/ditolak): pemanggil wajib memberi
+    // tahu user, data belum terkirim tidak boleh hilang diam-diam.
     function simpanOutboxList(list) {
-      try { localStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
+      try {
+        localStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(list));
+        outboxStorageError = false;
+        return true;
+      } catch (e) { outboxStorageError = true; return false; }
+    }
+    function updateOutboxIndicator() {
+      const el = document.getElementById("outboxBadge");
+      if (!el) return;
+      if (outboxStorageError) {
+        el.textContent = "⚠️ Penyimpanan penuh";
+        el.classList.remove("hidden");
+        return;
+      }
+      const n = state.isLoggedIn ? muatOutbox().filter(x =>
+        !x.olshopId || String(x.olshopId).toLowerCase() === String(state.activeOlshopId || "").toLowerCase()).length : 0;
+      if (n > 0) {
+        el.textContent = "⏳ " + n + " belum terkirim";
+        el.classList.remove("hidden");
+      } else {
+        el.classList.add("hidden");
+      }
     }
     function simpanOutbox(item) {
       const list = muatOutbox().filter(x => x.key !== item.key);
       list.push(item);
-      simpanOutboxList(list);
+      const ok = simpanOutboxList(list);
+      updateOutboxIndicator();
+      if (!ok) {
+        showToast("⚠️ Penyimpanan HP penuh/gagal — data belum terkirim TIDAK tersimpan aman. Jangan tutup Portal, kosongkan ruang HP lalu hubungi CS Exceed Express.", "#991B1B");
+      }
+      return ok;
+    }
+    function catatGagalOutbox(key) {
+      const list = muatOutbox();
+      const it = list.find(x => x.key === key);
+      if (it) {
+        it.attempts = (Number(it.attempts) || 0) + 1;
+        it.lastTryAt = Date.now();
+        simpanOutboxList(list);
+      }
     }
     async function prosesOutbox(beriToast) {
       if (outboxSedangProses || !navigator.onLine || !state.isLoggedIn) return;
@@ -1930,8 +1964,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (!milikSaya.length) return;
       outboxSedangProses = true;
       let terkirim = 0;
+      let gagal = 0;
       try {
         for (const item of milikSaya) {
+          if (!navigator.onLine) break;
           const body = new URLSearchParams();
           Object.keys(item.payload || {}).forEach(k => body.append(k, item.payload[k]));
           if (item.kind === "paket") {
@@ -1946,17 +1982,35 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
               headers: { "Content-Type": "application/x-www-form-urlencoded" }
             });
             res = await r.json();
-          } catch (e) { break; } // jaringan masih putus: berhenti, coba lagi nanti
-          if (res && res.kode && tanganiKodeAuthPortal(res)) break; // item tetap di outbox
+          } catch (e) {
+            // Satu item gagal jaringan tidak boleh memblokir item sesudahnya
+            // (head-of-line blocking): catat, lanjut item berikutnya.
+            gagal++;
+            catatGagalOutbox(item.key);
+            continue;
+          }
+          if (res && res.kode && tanganiKodeAuthPortal(res)) break; // token mati: semua item pasti gagal, berhenti
           const sukses = res && (res.status === "success" || res.ok === true);
-          if (!sukses) break; // server menolak: jangan hapus, jangan putar terus
+          if (!sukses) {
+            // Server menolak item ini: jangan hapus, tapi item lain tetap jalan.
+            gagal++;
+            catatGagalOutbox(item.key);
+            continue;
+          }
+          // Bila hapus dari outbox gagal simpan, item tetap tercatat dan akan
+          // terkirim ulang dengan id sama (server dedupe); indikator menyala.
           simpanOutboxList(muatOutbox().filter(x => x.key !== item.key));
           terkirim++;
         }
-      } finally { outboxSedangProses = false; }
+      } finally {
+        outboxSedangProses = false;
+        updateOutboxIndicator();
+      }
       if (terkirim > 0) {
         if (beriToast) showToast("✓ " + terkirim + " data tersimpan berhasil terkirim ke server!", "#065F46");
         triggerRealtimeSyncNow();
+      } else if (gagal > 0 && beriToast) {
+        showToast("⚠️ " + gagal + " data belum terkirim ke server, akan dicoba lagi otomatis. Jangan input ulang.", "#92400E");
       }
     }
 
@@ -2235,7 +2289,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
       const stUpper = String(newStatus || "").toUpperCase();
       if (iconEl) {
-        iconEl.textContent = stUpper === "SUKSES" ? "✅" : stUpper === "PENDING" ? "⏳" : (stUpper === "CANCEL" || stUpper === "BATAL") ? "❌" : stUpper === "CAIR" ? "<img class=ikon-ai data-ikon=setoran alt=>" : "<img class=ikon-ai data-ikon=input alt=>";
+        iconEl.textContent = stUpper === "SUKSES" ? "✅" : stUpper === "PENDING" ? "⏳" : (stUpper === "CANCEL" || stUpper === "BATAL") ? "❌" : stUpper === "CAIR" ? "💰" : "📦";
       }
       if (resiEl) resiEl.textContent = pkgId || "EXCEED";
       if (titleEl) titleEl.textContent = "Paket " + (custName || "Customer") + " ➔ " + stUpper;
@@ -2320,7 +2374,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         state.pickupDraft.koordinatGps = String(coords).trim();
         const gpsBadgeEl = document.getElementById("pickupGpsStatusText");
         if (gpsBadgeEl) {
-          gpsBadgeEl.textContent = "<img class=ikon-ai data-ikon=lacak alt=> Titik Koordinat GPS: " + state.pickupDraft.koordinatGps;
+          gpsBadgeEl.textContent = "📍 Titik Koordinat GPS: " + state.pickupDraft.koordinatGps;
           gpsBadgeEl.style.color = "#34D399";
         }
       }
@@ -2724,7 +2778,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
       const msg = "Halo Kak *" + custName + "*,\n" +
                   "Kami dari *" + shopName + "* menginfokan pesanan Anda via *Exceed Express Kurir Lokal Jayapura*:\n\n" +
-                  "<img class=ikon-ai data-ikon=input alt=> *DETAIL PESANAN:*\n" +
+                  "📦 *DETAIL PESANAN:*\n" +
                   "• No. Resi: *" + resi + "*\n" +
                   "• Nama Olshop: *" + shopName + "*\n" +
                   "• Tanggal Input: *" + tglInput + "*\n" +
@@ -3146,17 +3200,6 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       }
     }
 
-    function cariOlshopLokal(inputId, inputPhoneNorm) {
-      return (db.olshops || []).find(ol => {
-        const idMatch = String(ol.id || "").trim().toLowerCase() === inputId;
-        const olPhoneNorm = normalizeIndoPhone(ol.phone);
-        // AUDIT: cocok persis sesudah normalisasi. Suffix-match lama lolos
-        // dengan potongan nomor (bahkan string kosong: endsWith("")=true).
-        const passMatch = !!olPhoneNorm && inputPhoneNorm.length >= 9 &&
-          olPhoneNorm === inputPhoneNorm;
-        return idMatch && passMatch;
-      });
-    }
 
     let syncAwalRetry = 0;
     function tampilLoadingSyncPortal() {
@@ -3183,6 +3226,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       state.pickupDraft.hp = state.activeShopPhone;
       saveSession();
       renderApp();
+      updateHeaderSyncBadge(navigator.onLine, navigator.onLine ? "Online • Menyambung Ulang..." : "Offline • Mode Lokal");
       showToast("✓ Selamat datang, " + state.activeShop, "#065F46");
       firstDownloadDone = false;
       syncAwalRetry = 0;
@@ -3191,14 +3235,24 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       try { triggerRealtimeSyncNow(); } catch (e) { sembunyiLoadingSyncPortal(); }
     }
 
+    function kredensialLoginKanonik(ketikRaw) {
+      const ketik = String(ketikRaw || "").trim();
+      if (!/^\+?[\d\s\-.()]+$/.test(ketik)) return ketik; // password non-numerik: apa adanya
+      let inti = ketik.replace(/\D/g, "");
+      if (inti.length < 9) return ketik;
+      if (inti.startsWith("62")) inti = inti.slice(2);
+      else if (inti.startsWith("0")) inti = inti.slice(1);
+      return "0" + inti;
+    }
+
     async function submitOlshopLogin() {
       if (loginSedangProses) return;
       const inputIdRaw = state.loginIdDraft.trim();
       const inputId = inputIdRaw.toLowerCase();
-      const inputPhoneNorm = normalizeIndoPhone(state.loginPhoneDraft);
 
       // Kredensial boleh password non-numerik, bukan hanya no HP:
-      // validasi cukup tidak kosong; normalisasi HP hanya untuk cadangan lokal.
+      // validasi cukup tidak kosong. Login hanya lewat server (loginToken),
+      // tidak ada cadangan lokal dari cache.
       if (!inputId || !state.loginPhoneDraft.trim()) {
         state.loginError = "Masukkan ID Olshop dan Password Nomor HP!";
         renderApp(true);
@@ -3239,36 +3293,15 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       let res = null;
       let jaringanGagal = false;
       try {
-        // 19 Des 2026: nomor HP di sheet tidak seragam (sebagian tersimpan
-        // tanpa 0 di depan, mis. 81xx; sebagian 081xx) dan server lama
-        // mencocokkan persis salah satu bentuk. Olshop mengetik bentuk
-        // wajar 081xx/628xx/8xx harus tetap masuk: coba kandidat format
-        // yang setara, berhenti di yang diterima server.
-        const ketik = state.loginPhoneDraft.trim();
-        const digitKetik = ketik.replace(/\D/g, "");
-        let kandidat = [ketik];
-        if (digitKetik.length >= 9) {
-          let inti = digitKetik;
-          if (inti.startsWith("62")) inti = inti.slice(2);
-          else if (inti.startsWith("0")) inti = inti.slice(1);
-          kandidat = [ketik, "0" + inti, inti, "62" + inti]
-            .filter((v, i, a) => v && a.indexOf(v) === i);
-        }
-        // v20: kandidat dicoba PARALEL, bukan berurutan. Server live
-        // 19 Des 2026 ~25 dtk/percobaan; berurutan = ~50 dtk dan timeout
-        // percobaan pertama membatalkan format berikutnya (OLE-187 stuck
-        // "MEMERIKSA KE SERVER"). Yang pertama diterima server menang;
-        // gagal jaringan satu kandidat tidak membatalkan kandidat lain.
-        const hasil = await Promise.all(kandidat.map(kred =>
-          apiPortalPost({
-            action: "loginToken", role: "olshop",
-            id: inputIdRaw, password: kred
-          }, 60000).then(r => ({ r })).catch(e => ({ e }))
-        ));
-        const sukses = hasil.find(h => h.r && h.r.ok && h.r.token);
-        const berkode = hasil.find(h => h.r && h.r.kode && h.r.kode !== "LOGIN_GAGAL");
-        const gagal = hasil.find(h => h.r && h.r.kode === "LOGIN_GAGAL");
-        res = (sukses && sukses.r) || (berkode && berkode.r) || (gagal && gagal.r) || null;
+        // Satu request kanonik: server live mengkanonikkan HP olshop di
+        // kedua sisi, jadi format ketik 081xx/628xx/8xx cukup dikirim
+        // sekali dalam bentuk kanonik 081xx. Password non-numerik dikirim
+        // apa adanya. (Dulu 4 kandidat paralel membebani Apps Script.)
+        const resLogin = await apiPortalPost({
+          action: "loginToken", role: "olshop",
+          id: inputIdRaw, password: kredensialLoginKanonik(state.loginPhoneDraft)
+        }, 60000);
+        res = resLogin || null;
         jaringanGagal = !res;
       } catch (e) { jaringanGagal = true; }
       clearInterval(timerLogin);
@@ -3301,17 +3334,6 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (res && res.kode) {
         state.loginError = res.pesan || "Login ditolak server. Coba lagi atau hubungi CS Exceed Express.";
         renderApp(true);
-        return;
-      }
-      // Server lama belum kenal loginToken / jaringan gagal: cadangan lokal
-      // dari cache (jalur mode lunak). Tanpa token, sync berikutnya tetap
-      // jalan selama server mode lunak; sesudah kunci, server menolak dan
-      // Portal memaksa login ulang dengan pesan jelas.
-      const match = cariOlshopLokal(inputId, inputPhoneNorm);
-      if (match) {
-        selesaikanLoginPortal(match.id, match.nama || match.name || inputId,
-          match.phone, match.alamat || match.lokasi || "");
-        showToast("Mode cadangan: login dari data tersimpan di HP ini", "#92400E");
         return;
       }
       state.loginError = jaringanGagal
@@ -3348,6 +3370,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function renderBottomNav() {
+      try { updateOutboxIndicator(); } catch (e) {}
       const nav = document.getElementById("bottomNav");
       if (!state.isLoggedIn) {
         nav.classList.add("hidden");
@@ -5707,6 +5730,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       try { renderApp(); } catch (_e) {}
     }
     try { ensureSyncTick(); } catch (e) {}
+    try {
+      updateHeaderSyncBadge(navigator.onLine, navigator.onLine ? "Online • Menyambung Ulang..." : "Offline • Mode Lokal");
+      updateOutboxIndicator();
+    } catch (e) {}
     if (state.isLoggedIn) { try { tampilLoadingSyncPortal(); } catch (e) {} }
     try { syncFromGoogleScript(true); } catch (e) { try { sembunyiLoadingSyncPortal(); } catch (e2) {} }
   </script>
