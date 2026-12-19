@@ -1083,6 +1083,127 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     const APPSHEET_APP_ID = "APLIKASEXCEED-327461285";
     const SHARED_STORAGE_KEY = "exceed_shared_v5_db";
     const SESSION_STORAGE_KEY = "exceed_olshop_session_v1";
+    // === TOKEN PORTAL (patch 18-12-2026, siap deploy, belum live) ===
+    // PORTAL_VERSION dikirim sebagai appVersion + portalVersion di SEMUA
+    // request. Saat kunci permanen: MIN_PORTAL_VERSION=1 di Script
+    // Properties server (portal lama tanpa versi ikut mati).
+    const PORTAL_VERSION = 1;
+    const TOKEN_STORAGE_KEY = "exceed_portal_token_v1";
+    let authToken = "";
+    let authTokenExp = 0; // epoch detik, mati tgl 1 00.00 WIT berikutnya
+    let authTokenExpWit = "";
+    let portalVersionTooOld = false;
+    let loginSedangProses = false;
+
+    function simpanTokenPortal(token, exp, expWit, sub) {
+      authToken = String(token || "");
+      authTokenExp = Number(exp) || 0;
+      authTokenExpWit = String(expWit || "");
+      try {
+        localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify({
+          token: authToken, exp: authTokenExp, expWit: authTokenExpWit,
+          sub: String(sub || ""), role: "olshop", portalVersion: PORTAL_VERSION
+        }));
+      } catch (e) {}
+    }
+    function muatTokenPortal() {
+      try {
+        const raw = localStorage.getItem(TOKEN_STORAGE_KEY);
+        if (!raw) return "tidak-ada";
+        const t = JSON.parse(raw);
+        if (!t || !t.token || !Number(t.exp)) return "tidak-ada";
+        if (Number(t.exp) * 1000 <= Date.now()) return "kedaluwarsa";
+        authToken = String(t.token);
+        authTokenExp = Number(t.exp);
+        authTokenExpWit = String(t.expWit || "");
+        return "sah";
+      } catch (e) { return "tidak-ada"; }
+    }
+    function hapusTokenPortal() {
+      authToken = ""; authTokenExp = 0; authTokenExpWit = "";
+      try { localStorage.removeItem(TOKEN_STORAGE_KEY); } catch (e) {}
+    }
+    function tokenMasihSah() {
+      return !!authToken && authTokenExp * 1000 > Date.now();
+    }
+    // Semua request data/tulis: token (bila ada) + platform + versi, di body
+    // POST, bukan URL. Tanpa token = jalur mode lunak server (transisi).
+    function tambahAuthPortal(body) {
+      body.append("platform", "portal");
+      body.append("appVersion", String(PORTAL_VERSION));
+      body.append("portalVersion", String(PORTAL_VERSION));
+      if (authToken) body.append("token", authToken);
+      return body;
+    }
+    async function apiPortalPost(params, timeoutMs) {
+      const body = new URLSearchParams();
+      Object.keys(params || {}).forEach(k => body.append(k, params[k]));
+      tambahAuthPortal(body);
+      const controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs || 30000) : null;
+      try {
+        const r = await fetch(GOOGLE_SCRIPT_EXEC_URL, {
+          method: "POST", body: body,
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          cache: "no-store",
+          signal: controller ? controller.signal : undefined
+        });
+        return await r.json();
+      } finally { if (timer) clearTimeout(timer); }
+    }
+    function paksaLoginUlang(pesan) {
+      hapusTokenPortal();
+      state.isLoggedIn = false;
+      state.activeOlshopId = ""; state.activeShop = "";
+      state.activeShopPhone = ""; state.activeShopLokasi = "";
+      state.loginPhoneDraft = "";
+      state.loginError = pesan;
+      // Cache data bersama dibersihkan: data olshop lain dari masa mode
+      // lunak tidak boleh tertinggal tampil di perangkat ini.
+      try {
+        db = JSON.parse(JSON.stringify(DEFAULT_DB));
+        saveSharedDb();
+      } catch (e) {}
+      firstDownloadDone = false;
+      lightweightVersionMode = null;
+      lastServerVersion = null;
+      saveSession();
+      renderApp(true);
+    }
+    function tampilLayarUpdatePortal(res) {
+      portalVersionTooOld = true;
+      const minV = res && res.minVersion ? String(res.minVersion) : "";
+      let ov = document.getElementById("portalUpdateOverlay");
+      if (!ov) {
+        ov = document.createElement("div");
+        ov.id = "portalUpdateOverlay";
+        ov.style.cssText = "position:fixed;inset:0;z-index:99999;background:#0B1F4B;color:#fff;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:Inter,system-ui,sans-serif";
+        document.body.appendChild(ov);
+      }
+      ov.innerHTML = "<div style=\"max-width:420px\">" +
+        "<div style=\"font-size:44px\">⬆️</div>" +
+        "<h2 style=\"margin:12px 0 8px\">Portal Perlu Diperbarui</h2>" +
+        "<p style=\"opacity:.85;line-height:1.5\">Versi Portal Mitra ini sudah dimatikan server" +
+        (minV ? " (minimal versi " + minV + ")" : "") +
+        ". Muat ulang untuk mengambil versi terbaru, lalu login lagi. Data paketmu aman di server.</p>" +
+        "<button type=\"button\" onclick=\"location.reload()\" style=\"margin-top:16px;background:#F27A3A;color:#fff;border:0;border-radius:12px;padding:14px 28px;font-weight:800;font-size:16px\">MUAT ULANG PORTAL</button>" +
+        "<p style=\"opacity:.6;font-size:12px;margin-top:12px\">Masih muncul sesudah muat ulang? Tutup lalu buka lagi Portal, atau hubungi CS Exceed Express.</p></div>";
+    }
+    // true = respons sudah ditangani (login ulang / layar update).
+    function tanganiKodeAuthPortal(res) {
+      if (!res || res.ok !== false || !res.kode) return false;
+      if (res.kode === "VERSION_TOO_OLD") { tampilLayarUpdatePortal(res); return true; }
+      if (res.kode === "TOKEN_KEDALUWARSA") {
+        paksaLoginUlang("Sesi login kedaluwarsa (token mati tiap tanggal 1 pukul 00.00 WIT). Silakan login ulang.");
+        return true;
+      }
+      if (res.kode === "UNAUTHORIZED") {
+        paksaLoginUlang("Sesi login tidak diakui server. Silakan login ulang.");
+        return true;
+      }
+      return false;
+    }
+    // === AKHIR TOKEN PORTAL ===
     const STATUS_SNAPSHOT_KEY = "exceed_pkg_status_snapshot_v1";
     const KURIR_GPS_LOG_KEY = "exceed_kurir_gps_log_v1";
     const PHOTO_IDB_NAME = "exceed_olshop_photos_idb_v1";
@@ -1553,14 +1674,25 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (savedSession) {
         const parsedSession = JSON.parse(savedSession);
         if (parsedSession && parsedSession.isLoggedIn && parsedSession.activeShop) {
-          state.isLoggedIn = true;
-          state.activeOlshopId = parsedSession.activeOlshopId || "";
-          state.activeShop = parsedSession.activeShop || "";
-          state.activeShopPhone = parsedSession.activeShopPhone || "";
-          state.activeShopLokasi = parsedSession.activeShopLokasi || "";
-          state.pickupDraft.lokasi = state.activeShopLokasi;
-          state.pickupDraft.hp = state.activeShopPhone;
-          saveSession();
+          const statusToken = muatTokenPortal();
+          if (statusToken === "sah") {
+            state.isLoggedIn = true;
+            state.activeOlshopId = parsedSession.activeOlshopId || "";
+            state.activeShop = parsedSession.activeShop || "";
+            state.activeShopPhone = parsedSession.activeShopPhone || "";
+            state.activeShopLokasi = parsedSession.activeShopLokasi || "";
+            state.pickupDraft.lokasi = state.activeShopLokasi;
+            state.pickupDraft.hp = state.activeShopPhone;
+            saveSession();
+          } else {
+            // Token kedaluwarsa (tgl 1 00.00 WIT) atau sesi versi lama
+            // sebelum token: wajib login ulang, jangan tampil data lama.
+            hapusTokenPortal();
+            try { localStorage.removeItem(SESSION_STORAGE_KEY); } catch (e2) {}
+            state.loginError = statusToken === "kedaluwarsa"
+              ? "Sesi login kedaluwarsa (token mati tiap tanggal 1 pukul 00.00 WIT). Silakan login ulang."
+              : "Portal diperbarui demi keamanan. Silakan login ulang sekali ini.";
+          }
         }
       }
     } catch (e) {}
@@ -2898,17 +3030,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       }
     }
 
-    function submitOlshopLogin() {
-      const inputId = state.loginIdDraft.trim().toLowerCase();
-      const inputPhoneNorm = normalizeIndoPhone(state.loginPhoneDraft);
-
-      if (!inputId || !inputPhoneNorm) {
-        state.loginError = "Masukkan ID Olshop dan Password Nomor HP!";
-        renderApp(true);
-        return;
-      }
-
-      const match = (db.olshops || []).find(ol => {
+    function cariOlshopLokal(inputId, inputPhoneNorm) {
+      return (db.olshops || []).find(ol => {
         const idMatch = String(ol.id || "").trim().toLowerCase() === inputId;
         const olPhoneNorm = normalizeIndoPhone(ol.phone);
         const passMatch = olPhoneNorm && (
@@ -2918,28 +3041,106 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         );
         return idMatch && passMatch;
       });
+    }
 
-      if (match) {
-        state.isLoggedIn = true;
-        state.activeOlshopId = match.id;
-        state.activeShop = match.nama || match.name || inputId;
-        state.activeShopPhone = formatDisplayIndoPhone(match.phone);
-        state.activeShopLokasi = match.alamat || match.lokasi || "";
-        state.loginError = "";
-        state.activeTab = "olshop_home";
-        state.pickupDraft.lokasi = state.activeShopLokasi;
-        state.pickupDraft.hp = state.activeShopPhone;
-        saveSession();
-        renderApp();
-        showToast("✓ Selamat datang, " + state.activeShop, "#065F46");
-        try { triggerRealtimeSyncNow(); } catch (e) {}
-      } else {
+    function selesaikanLoginPortal(idOlshop, namaOlshop, phone, lokasi) {
+      state.isLoggedIn = true;
+      state.activeOlshopId = idOlshop;
+      state.activeShop = namaOlshop || idOlshop;
+      state.activeShopPhone = phone ? formatDisplayIndoPhone(phone) : "";
+      state.activeShopLokasi = lokasi || "";
+      state.loginError = "";
+      state.activeTab = "olshop_home";
+      state.pickupDraft.lokasi = state.activeShopLokasi;
+      state.pickupDraft.hp = state.activeShopPhone;
+      saveSession();
+      renderApp();
+      showToast("✓ Selamat datang, " + state.activeShop, "#065F46");
+      try { triggerRealtimeSyncNow(); } catch (e) {}
+    }
+
+    async function submitOlshopLogin() {
+      if (loginSedangProses) return;
+      const inputIdRaw = state.loginIdDraft.trim();
+      const inputId = inputIdRaw.toLowerCase();
+      const inputPhoneNorm = normalizeIndoPhone(state.loginPhoneDraft);
+
+      // Kredensial boleh password non-numerik, bukan hanya no HP:
+      // validasi cukup tidak kosong; normalisasi HP hanya untuk cadangan lokal.
+      if (!inputId || !state.loginPhoneDraft.trim()) {
+        state.loginError = "Masukkan ID Olshop dan Password Nomor HP!";
+        renderApp(true);
+        return;
+      }
+
+      loginSedangProses = true;
+      const btn = document.getElementById("btnLoginPortal");
+      if (btn) { btn.disabled = true; btn.textContent = "MEMERIKSA KE SERVER..."; }
+      hapusTokenPortal(); // token lama tidak ikut request login
+      let res = null;
+      let jaringanGagal = false;
+      try {
+        res = await apiPortalPost({
+          action: "loginToken", role: "olshop",
+          id: inputIdRaw, password: state.loginPhoneDraft.trim()
+        }, 30000);
+      } catch (e) { jaringanGagal = true; }
+      loginSedangProses = false;
+
+      if (res && res.ok && res.token) {
+        simpanTokenPortal(res.token, res.exp, res.expWit, res.sub);
+        const lokal = (db.olshops || []).find(ol =>
+          String(ol.id || "").trim().toLowerCase() === String(res.sub || "").trim().toLowerCase());
+        selesaikanLoginPortal(
+          String(res.sub || inputIdRaw),
+          String(res.nama || (lokal && (lokal.nama || lokal.name)) || inputIdRaw),
+          lokal ? lokal.phone : "",
+          lokal ? (lokal.alamat || lokal.lokasi || "") : ""
+        );
+        return;
+      }
+      if (res && res.kode === "VERSION_TOO_OLD") {
+        state.loginError = "Versi Portal ini sudah dimatikan server. Muat ulang Portal untuk versi terbaru.";
+        renderApp(true);
+        tampilLayarUpdatePortal(res);
+        return;
+      }
+      if (res && res.kode === "LOGIN_GAGAL") {
         state.loginError = "ID Olshop atau Password Nomor HP salah!";
         renderApp(true);
+        return;
       }
+      if (res && res.kode) {
+        state.loginError = res.pesan || "Login ditolak server. Coba lagi atau hubungi CS Exceed Express.";
+        renderApp(true);
+        return;
+      }
+      // Server lama belum kenal loginToken / jaringan gagal: cadangan lokal
+      // dari cache (jalur mode lunak). Tanpa token, sync berikutnya tetap
+      // jalan selama server mode lunak; sesudah kunci, server menolak dan
+      // Portal memaksa login ulang dengan pesan jelas.
+      const match = cariOlshopLokal(inputId, inputPhoneNorm);
+      if (match) {
+        selesaikanLoginPortal(match.id, match.nama || match.name || inputId,
+          match.phone, match.alamat || match.lokasi || "");
+        showToast("Mode cadangan: login dari data tersimpan di HP ini", "#92400E");
+        return;
+      }
+      state.loginError = jaringanGagal
+        ? "Tidak bisa menyambung ke server. Cek internet lalu coba lagi."
+        : "ID Olshop atau Password Nomor HP salah!";
+      renderApp(true);
     }
 
     function logoutOlshop() {
+      hapusTokenPortal();
+      try {
+        db = JSON.parse(JSON.stringify(DEFAULT_DB));
+        saveSharedDb();
+      } catch (e) {}
+      firstDownloadDone = false;
+      lightweightVersionMode = null;
+      lastServerVersion = null;
       state.isLoggedIn = false;
       state.activeOlshopId = "";
       state.activeShop = "";
@@ -3416,7 +3617,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           ${state.loginError ? `<div style="background:#ffe4e4;color:#c62828;border-radius:12px;padding:11px;font-size:13px;font-weight:800;margin-top:12px">⚠️ ${esc(state.loginError)}</div>` : ""}
           <label>ID OLSHOP*</label><input id="olshopIdInput" type="text" autocomplete="username" autocapitalize="characters" value="${esc(state.loginIdDraft)}" onfocus="ensureInputVisibleOnKeyboard(this)" oninput="state.loginIdDraft=this.value" onkeydown="if(event.key==='Enter') submitOlshopLogin()" placeholder="Masukkan ID Olshop">
           <label>PASSWORD (NO. HP TERDAFTAR)*</label><div class="passrow"><input id="olshopPassInput" type="${state.showLoginPass ? 'text' : 'password'}" autocomplete="current-password" inputmode="numeric" value="${esc(state.loginPhoneDraft)}" onfocus="ensureInputVisibleOnKeyboard(this)" oninput="handleDigitsInput(this, 'loginPhone')" onkeydown="if(event.key==='Enter') submitOlshopLogin()" placeholder="Masukkan Nomor HP Olshop..." style="padding-right:74px"><button id="togglePassBtn" type="button" onclick="toggleLoginPassVisibility()">${state.showLoginPass ? 'Tutup' : 'Lihat'}</button></div>
-          <button type="button" class="btn" onclick="submitOlshopLogin()">MASUK APLIKASI MITRA</button>
+          <button type="button" class="btn" id="btnLoginPortal" onclick="submitOlshopLogin()">MASUK APLIKASI MITRA</button>
           <a class="link" href="https://wa.me/628215006669?text=Halo%20CS%20Exceed%20Express%2C%20saya%20butuh%20bantuan%20login%20Portal%20Mitra%20Olshop." target="_blank" rel="noopener">Lupa kata sandi atau belum jadi mitra? Hubungi CS Exceed Express</a>
           <div id="loginDownloadBar" class="${isStandalone ? 'hidden' : ''}"><button type="button" class="btn2" onclick="handleBrowserInstallClick()"><img class=ikon-ai data-ikon=download alt=> Pasang di Layar Utama (iOS &amp; Android)</button></div>
           </section>
@@ -3722,6 +3923,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (navigator.onLine && GOOGLE_SCRIPT_EXEC_URL) {
         const payload = {
           action: "addPackage",
+          olshopId: state.activeOlshopId,
+          platform: "portal",
+          appVersion: String(PORTAL_VERSION),
+          portalVersion: String(PORTAL_VERSION),
           idPaket: newPkg.packageId,
           namaOlshop: newPkg.olshopName,
           olshopName: newPkg.olshopName,
@@ -3747,6 +3952,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           payload.fotoBase64 = newPkg.fotoBukti;
         }
 
+        if (authToken) payload.token = authToken;
         const body = new URLSearchParams();
         Object.keys(payload).forEach(k => body.append(k, payload[k]));
         fetch(GOOGLE_SCRIPT_EXEC_URL, {
@@ -3754,9 +3960,15 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           body: body,
           headers: { "Content-Type": "application/x-www-form-urlencoded" }
         }).then(r => r.json()).then(res => {
+          if (tanganiKodeAuthPortal(res)) {
+            showToast("⚠️ Paket belum tersimpan di server. Login ulang lalu input lagi.", "#991B1B");
+            return;
+          }
           if (res.status === "success") {
             showToast(`✓ Resi & Foto tersimpan di Server!`, "#065F46");
             triggerRealtimeSyncNow();
+          } else {
+            showToast("⚠️ Server menolak simpan paket. Cek lagi sebelum input ulang.", "#991B1B");
           }
         }).catch(() => {});
       }
@@ -3828,11 +4040,17 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         body.append("noHpOlshop", formatSpreadsheetPhone(newJpt.hpOlshop));
         body.append("estimasiPaket", newJpt.estimasiPaket);
         body.append("tanggalJemput", newJpt.tanggalJemput);
+        body.append("olshopId", state.activeOlshopId);
+        tambahAuthPortal(body);
         fetch(GOOGLE_SCRIPT_EXEC_URL, {
           method: "POST",
           body: body,
           headers: { "Content-Type": "application/x-www-form-urlencoded" }
-        }).then(() => {
+        }).then(r => r.json()).then(res => {
+          if (tanganiKodeAuthPortal(res)) {
+            showToast("⚠️ Minta jemput belum tersimpan di server. Login ulang lalu minta lagi.", "#991B1B");
+            return;
+          }
           triggerRealtimeSyncNow();
         }).catch(() => {});
       }
@@ -4758,7 +4976,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (isSyncInFlight) return;
       if (document.visibilityState !== "visible") return;
       if (!navigator.onLine) return;
-      if (!state.isLoggedIn && firstDownloadDone) return;
+      if (!state.isLoggedIn) return;
+      if (portalVersionTooOld) return;
       if (Date.now() < nextSyncDueAt) return;
       if (lightweightVersionMode === true) {
         probeServerVersion();
@@ -4783,10 +5002,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
     window.triggerRealtimeSyncNow = triggerRealtimeSyncNow;
 
-    function fetchWithTimeout(url, timeoutMs) {
+    function fetchWithTimeout(url, timeoutMs, options) {
       const controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-      return fetch(url, { cache: "no-store", signal: controller ? controller.signal : undefined })
+      const opts = Object.assign({}, options || {}, {
+        cache: "no-store",
+        signal: controller ? controller.signal : undefined
+      });
+      return fetch(url, opts)
         .finally(() => { if (timer) clearTimeout(timer); });
     }
 
@@ -4812,14 +5035,22 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       isSyncInFlight = true;
       let handedOffToFullSync = false;
       lastVersionProbeAt = Date.now();
-      fetchWithTimeout(GOOGLE_SCRIPT_EXEC_URL + "?action=getVersion&t=" + Date.now(), 20000)
+      fetchWithTimeout(GOOGLE_SCRIPT_EXEC_URL + "?action=getVersion&platform=portal&appVersion=" + PORTAL_VERSION + "&portalVersion=" + PORTAL_VERSION + "&t=" + Date.now(), 20000)
         .then(r => r.json())
         .then(res => {
+          if (res && res.kode === "VERSION_TOO_OLD") {
+            tampilLayarUpdatePortal(res);
+            return;
+          }
           if (res && res.status === "success" && res.data && Array.isArray(res.data.packages)) {
+            // Server mengabaikan getVersion dan membalas data penuh tanpa
+            // token: jangan diterapkan (belum tentu tersaring milik sendiri).
             lightweightVersionMode = false;
             versionBaselinePending = false;
             pendingServerVersion = null;
-            finishSyncSuccess(applyServerSnapshot(res.data), true);
+            handedOffToFullSync = true;
+            isSyncInFlight = false;
+            syncFromGoogleScript(true);
             return;
           }
           const version = extractServerVersion(res);
@@ -4882,19 +5113,30 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     // Terapkan snapshot server sebagai pengganti UTUH data lokal (replace).
     // Mengembalikan true bila ada perubahan apa pun dibanding data sebelumnya.
-    function applyServerSnapshot(data) {
+    function applyServerSnapshot(data, tersaring) {
+      if (tersaring && state.activeShop) {
+        // Ganti akun di HP yang sama: sisa lokal akun lain tidak boleh
+        // ikut terbawa grace period snapshot tersaring.
+        const namaSaya = state.activeShop.trim().toLowerCase();
+        const idSaya = String(state.activeOlshopId || "").trim().toLowerCase();
+        const milikSaya = (row) =>
+          String(row.olshopId || row.idOlshop || "").trim().toLowerCase() === idSaya ||
+          String(row.olshopName || row.namaOlshop || "").trim().toLowerCase() === namaSaya;
+        db.packages = (db.packages || []).filter(milikSaya);
+        db.jemputans = (db.jemputans || []).filter(milikSaya);
+      }
       const oldSignature = computeDbSignature(db);
       const confirmedKeys = loadConfirmedSyncKeys();
       const nowMs = Date.now();
 
-      if (Array.isArray(data.olshop) && data.olshop.length) db.olshops = data.olshop;
+      if (Array.isArray(data.olshop) && (data.olshop.length || tersaring)) db.olshops = data.olshop;
       if (Array.isArray(data.kurir) && data.kurir.length) db.kurirs = data.kurir;
       if (Array.isArray(data.zona) && data.zona.length) db.zonas = data.zona;
 
       // Sync kosong (server balas [] padahal simpanan ada isi) = abaikan
       // daftar itu, jangan kosongkan simpanan lokal.
-      const serverPackagesKosong = Array.isArray(data.packages) && data.packages.length === 0 && (db.packages || []).length > 0;
-      const serverJemputanKosong = Array.isArray(data.jemputan) && data.jemputan.length === 0 && (db.jemputans || []).length > 0;
+      const serverPackagesKosong = !tersaring && Array.isArray(data.packages) && data.packages.length === 0 && (db.packages || []).length > 0;
+      const serverJemputanKosong = !tersaring && Array.isArray(data.jemputan) && data.jemputan.length === 0 && (db.jemputans || []).length > 0;
       if (Array.isArray(data.packages) && !serverPackagesKosong) {
         const localFotoByPkgId = {};
         (db.packages || []).forEach(oldP => {
@@ -4953,6 +5195,18 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         saveConfirmedSyncKeys(confirmedKeys);
       }
 
+      if (state.isLoggedIn && state.activeOlshopId) {
+        const saya = (db.olshops || []).find(ol =>
+          String(ol.id || "").trim().toLowerCase() === String(state.activeOlshopId).trim().toLowerCase());
+        if (saya) {
+          if (saya.phone) state.activeShopPhone = formatDisplayIndoPhone(saya.phone);
+          if (saya.alamat || saya.lokasi) state.activeShopLokasi = saya.alamat || saya.lokasi;
+          if (!state.pickupDraft.lokasi) state.pickupDraft.lokasi = state.activeShopLokasi;
+          if (!state.pickupDraft.hp) state.pickupDraft.hp = state.activeShopPhone;
+          saveSession();
+        }
+      }
+
       const newSignature = computeDbSignature(db);
       lastSyncedDbSignature = newSignature;
       return newSignature !== oldSignature;
@@ -4998,6 +5252,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     // Download penuh: hasil server mengganti snapshot lokal utuh.
     function syncFromGoogleScript(silent = false) {
       if (!GOOGLE_SCRIPT_EXEC_URL) return;
+      if (!state.isLoggedIn || portalVersionTooOld) return;
+      if (authToken && !tokenMasihSah()) {
+        paksaLoginUlang("Sesi login kedaluwarsa (token mati tiap tanggal 1 pukul 00.00 WIT). Silakan login ulang.");
+        return;
+      }
       if (isSyncInFlight) {
         if (silent) pendingForceSync = true; else pendingManualSync = true;
         return;
@@ -5007,12 +5266,19 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (syncIcon && !silent) syncIcon.classList.add("animate-spin");
       if (!silent) showToast("Menyinkronkan data terbaru...", "#4F46E5");
 
-      fetchWithTimeout(GOOGLE_SCRIPT_EXEC_URL + "?action=getInitData&t=" + Date.now(), 45000)
+      const syncBody = new URLSearchParams();
+      syncBody.append("action", "getInitData");
+      tambahAuthPortal(syncBody);
+      fetchWithTimeout(GOOGLE_SCRIPT_EXEC_URL, 45000, {
+        method: "POST", body: syncBody,
+        headers: { "Content-Type": "application/x-www-form-urlencoded" }
+      })
         .then(r => r.json())
         .then(res => {
           if (syncIcon) syncIcon.classList.remove("animate-spin");
+          if (tanganiKodeAuthPortal(res)) return;
           if (res && res.status === "success" && res.data && (Array.isArray(res.data.packages) || Array.isArray(res.data.jemputan))) {
-            finishSyncSuccess(applyServerSnapshot(res.data), silent);
+            finishSyncSuccess(applyServerSnapshot(res.data, !!authToken), silent);
           } else {
             finishSyncFailure(silent);
           }
@@ -5425,10 +5691,14 @@ document.addEventListener('click', function (e) {
     var asliLogin = window.submitOlshopLogin;
     window.submitOlshopLogin = function () {
       var r = asliLogin.apply(this, arguments);
-      if (typeof state !== "undefined" && state.isLoggedIn) {
-        markDead(function () { return true; });
-        currentTab = HOME;
-      }
+      var sesudah = function () {
+        if (typeof state !== "undefined" && state.isLoggedIn) {
+          markDead(function () { return true; });
+          currentTab = HOME;
+        }
+      };
+      if (r && typeof r.then === "function") r.then(sesudah, sesudah);
+      else sesudah();
       return r;
     };
   }
