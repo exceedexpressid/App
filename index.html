@@ -1235,8 +1235,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     const FULL_SYNC_INTERVAL_MS = 10000;
     const SYNC_BACKOFF_MAX_MS = 60000;
     const VERSION_PROBE_RETRY_MS = 600000;
-    const LOCAL_PACKAGE_GRACE_MS = 120000;
-    const LOCAL_PICKUP_GRACE_MS = 120000;
+    const LOCAL_PACKAGE_GRACE_MS = 86400000 /* 24 jam: paket input belum terkonfirmasi server tidak hilang karena sync (audit 19/12 malam) */;
+    const LOCAL_PICKUP_GRACE_MS = 86400000;
     const REALTIME_SYNC_INTERVAL_MS = FULL_SYNC_INTERVAL_MS;
     const memoryPhotoCache = {};
     let photoIdbInstance = null;
@@ -4068,7 +4068,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           } else {
             showToast("⚠️ Server menolak simpan paket. Cek lagi sebelum input ulang.", "#991B1B");
           }
-        }).catch(() => {});
+        }).catch(() => { showToast("⚠️ Paket belum terkirim ke server — tetap tampil di Portal, jangan input ulang, cek koneksi lalu Sync.", "#991B1B"); });
       }
     }
 
