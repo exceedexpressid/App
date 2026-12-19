@@ -924,11 +924,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       <div class="toprow">
         <div class="topkiri">
           <b id="headerShopTitle">Mitra Olshop</b>
-          <span class="topstatus"><span id="headerShopIdBadge">OLS</span><span id="syncStatusText">Online - Live Real-Time</span></span>
+          <span class="topstatus"><span id="headerShopIdBadge">OLS</span><span id="syncDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" style="display:inline-block"></span><span id="syncStatusText">Online - Live Real-Time</span></span>
         </div>
         <div class="hbtns">
           <button id="headerInstallAppBtn" type="button" onclick="handleBrowserInstallClick()" title="Pasang ke Layar Utama" class="hbtn"><span><img class=ikon-ai data-ikon=download alt=></span></button>
-          <button type="button" onclick="syncFromGoogleScript(false)" title="Sinkronisasi Data" class="hbtn"><img class=ikon-ai data-ikon=sync alt=><span>Sync</span></button>
+          <button type="button" onclick="syncFromGoogleScript(false)" title="Sinkronisasi Data" class="hbtn"><img id="syncIcon" class=ikon-ai data-ikon=sync alt=><span>Sync</span></button>
           <button type="button" onclick="logoutOlshop()" title="Keluar Akun" class="hbtn"><img class=ikon-ai data-ikon=keluar alt=>Keluar</button>
         </div>
       </div>
@@ -1112,6 +1112,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     let authTokenExpWit = "";
     let portalVersionTooOld = false;
     let loginSedangProses = false;
+    let submitPaketSedangProses = false;
+    let submitJemputSedangProses = false;
+    let outboxSedangProses = false;
 
     function simpanTokenPortal(token, exp, expWit, sub) {
       authToken = String(token || "");
@@ -1140,6 +1143,45 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     function hapusTokenPortal() {
       authToken = ""; authTokenExp = 0; authTokenExpWit = "";
       try { localStorage.removeItem(TOKEN_STORAGE_KEY); } catch (e) {}
+    }
+    // Logout: cache privat akun ini tidak boleh tertinggal untuk akun
+    // berikutnya di HP yang sama. Outbox TIDAK dihapus (paket belum
+    // terkirim milik olshop itu, terkirim lagi saat dia login kembali).
+    function bersihkanCachePrivatPortal() {
+      // Foto paket outbox dipertahankan agar kirim-ulang tetap berfoto.
+      const simpanFoto = new Set();
+      try {
+        muatOutbox().forEach(x => {
+          if (x.kind === "paket" && x.payload && x.payload.idPaket) simpanFoto.add(String(x.payload.idPaket));
+        });
+      } catch (e) {}
+      try {
+        const hapus = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && ((k.startsWith("exceed_photo_") && !simpanFoto.has(k.slice("exceed_photo_".length))) ||
+              k === "exceed_server_confirmed_ids_v1" ||
+              k === "exceed_pkg_status_snapshot_v1" ||
+              k === "exceed_kurir_gps_log_v1")) hapus.push(k);
+        }
+        hapus.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+      } catch (e) {}
+      try { Object.keys(memoryPhotoCache).forEach(k => { if (!simpanFoto.has(k)) delete memoryPhotoCache[k]; }); } catch (e) {}
+      try {
+        openPhotoIdb().then(idb => {
+          if (!idb) return;
+          try {
+            const store = idb.transaction(PHOTO_IDB_STORE, "readwrite").objectStore(PHOTO_IDB_STORE);
+            const req = store.openCursor();
+            req.onsuccess = function(e) {
+              const cur = e.target.result;
+              if (!cur) return;
+              if (!simpanFoto.has(String(cur.key))) cur.delete();
+              cur.continue();
+            };
+          } catch (e) {}
+        });
+      } catch (e) {}
     }
     function tokenMasihSah() {
       return !!authToken && authTokenExp * 1000 > Date.now();
@@ -1231,6 +1273,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     // tab terlihat + online + login; cek versi ringan dipakai hanya bila server
     // terbukti mendukungnya, selain itu fallback download penuh berkala + backoff.
     const CONFIRMED_IDS_STORAGE_KEY = "exceed_server_confirmed_ids_v1";
+    const OUTBOX_STORAGE_KEY = "exceed_portal_outbox_v1";
     const SYNC_TICK_MS = 1000;
     const FULL_SYNC_INTERVAL_MS = 10000;
     const SYNC_BACKOFF_MAX_MS = 60000;
@@ -1392,18 +1435,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         try { localStorage.setItem("exceed_photo_" + cleanId, dataUrl); } catch (e) {}
         savePhotoToIdb(cleanId, dataUrl);
       }
-      const custKey = makeCustPhotoKey(effCust, effShop);
-      if (custKey) {
-        memoryPhotoCache[custKey] = dataUrl;
-        try { localStorage.setItem("exceed_photo_" + custKey, dataUrl); } catch (e) {}
-        savePhotoToIdb(custKey, dataUrl);
-      }
-      const shopKey = makeShopLatestPhotoKey(effShop);
-      if (shopKey) {
-        memoryPhotoCache[shopKey] = dataUrl;
-        try { localStorage.setItem("exceed_photo_" + shopKey, dataUrl); } catch (e) {}
-        savePhotoToIdb(shopKey, dataUrl);
-      }
+      // AUDIT: hanya kunci resi persis. Kunci customer/latest-shop membuat
+      // paket lain tampil memakai foto paket terakhir (bukti foto salah).
     }
 
     function getLocalPhotoCache(pkgId, custName, shopName) {
@@ -1428,34 +1461,6 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (matchId && matchId[0] !== cleanId) {
         const found = getLocalPhotoCache(matchId[0], effCust, effShop);
         if (found) return found;
-      }
-
-      const custKey = makeCustPhotoKey(effCust, effShop);
-      if (custKey && memoryPhotoCache[custKey]) {
-        return memoryPhotoCache[custKey];
-      }
-      if (custKey) {
-        try {
-          const fromCust = localStorage.getItem("exceed_photo_" + custKey);
-          if (fromCust && fromCust.startsWith("data:image")) {
-            memoryPhotoCache[custKey] = fromCust;
-            return fromCust;
-          }
-        } catch (e) {}
-      }
-
-      const shopKey = makeShopLatestPhotoKey(effShop);
-      if (shopKey && memoryPhotoCache[shopKey]) {
-        return memoryPhotoCache[shopKey];
-      }
-      if (shopKey) {
-        try {
-          const fromShop = localStorage.getItem("exceed_photo_" + shopKey);
-          if (fromShop && fromShop.startsWith("data:image")) {
-            memoryPhotoCache[shopKey] = fromShop;
-            return fromShop;
-          }
-        } catch (e) {}
       }
 
       return "";
@@ -1693,7 +1698,15 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         const parsedSession = JSON.parse(savedSession);
         if (parsedSession && parsedSession.isLoggedIn && parsedSession.activeShop) {
           const statusToken = muatTokenPortal();
-          if (statusToken === "sah") {
+          let tokenSubCocok = true;
+          try {
+            const tRaw = JSON.parse(localStorage.getItem(TOKEN_STORAGE_KEY) || "{}");
+            if (tRaw.sub && parsedSession.activeOlshopId &&
+                String(tRaw.sub).trim().toLowerCase() !== String(parsedSession.activeOlshopId).trim().toLowerCase()) {
+              tokenSubCocok = false;
+            }
+          } catch (e3) {}
+          if (statusToken === "sah" && tokenSubCocok) {
             state.isLoggedIn = true;
             state.activeOlshopId = parsedSession.activeOlshopId || "";
             state.activeShop = parsedSession.activeShop || "";
@@ -1890,6 +1903,63 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (keys.delete(key)) saveConfirmedSyncKeys(keys);
     }
 
+    // === OUTBOX (audit 19/12): input/jemput yang gagal kirim (offline,
+    // jaringan putus, server menolak) disimpan & dikirim ulang otomatis
+    // saat online/login/sync sukses. Tanpa ini paket lokal hanya bertahan
+    // grace 24 jam lalu hilang tanpa pernah sampai server. Id resi/jemput
+    // yang sama dipakai ulang: server dedupe per id, bukan dobel baru.
+    function muatOutbox() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(OUTBOX_STORAGE_KEY) || "[]");
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) { return []; }
+    }
+    function simpanOutboxList(list) {
+      try { localStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
+    }
+    function simpanOutbox(item) {
+      const list = muatOutbox().filter(x => x.key !== item.key);
+      list.push(item);
+      simpanOutboxList(list);
+    }
+    async function prosesOutbox(beriToast) {
+      if (outboxSedangProses || !navigator.onLine || !state.isLoggedIn) return;
+      const semua = muatOutbox();
+      const milikSaya = semua.filter(x =>
+        !x.olshopId || String(x.olshopId).toLowerCase() === String(state.activeOlshopId || "").toLowerCase());
+      if (!milikSaya.length) return;
+      outboxSedangProses = true;
+      let terkirim = 0;
+      try {
+        for (const item of milikSaya) {
+          const body = new URLSearchParams();
+          Object.keys(item.payload || {}).forEach(k => body.append(k, item.payload[k]));
+          if (item.kind === "paket") {
+            const foto = getLocalPhotoCache(item.payload.idPaket, item.payload.namaCustomer, item.payload.namaOlshop);
+            if (foto && foto.startsWith("data:image")) body.append("fotoBase64", foto);
+          }
+          tambahAuthPortal(body);
+          let res = null;
+          try {
+            const r = await fetchWithTimeout(GOOGLE_SCRIPT_EXEC_URL, 60000, {
+              method: "POST", body: body,
+              headers: { "Content-Type": "application/x-www-form-urlencoded" }
+            });
+            res = await r.json();
+          } catch (e) { break; } // jaringan masih putus: berhenti, coba lagi nanti
+          if (res && res.kode && tanganiKodeAuthPortal(res)) break; // item tetap di outbox
+          const sukses = res && (res.status === "success" || res.ok === true);
+          if (!sukses) break; // server menolak: jangan hapus, jangan putar terus
+          simpanOutboxList(muatOutbox().filter(x => x.key !== item.key));
+          terkirim++;
+        }
+      } finally { outboxSedangProses = false; }
+      if (terkirim > 0) {
+        if (beriToast) showToast("✓ " + terkirim + " data tersimpan berhasil terkirim ke server!", "#065F46");
+        triggerRealtimeSyncNow();
+      }
+    }
+
     lastSyncedDbSignature = computeDbSignature(db);
 
     function isUserEditingForm() {
@@ -1908,7 +1978,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
     }
 
     function rupiah(n) {
@@ -1918,15 +1989,27 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function nowStamp() {
-      const d = new Date();
-      const pad = n => String(n).padStart(2, "0");
-      return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " +
-             pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+      // Selalu WIT (Asia/Jayapura): HP olshop bisa terset WIB/WITA, tanggal
+      // paket & rekapan tidak boleh geser hari/jam karena zona perangkat.
+      try {
+        const parts = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Jayapura", year: "numeric", month: "2-digit", day: "2-digit",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
+        }).formatToParts(new Date());
+        const g = t => (parts.find(x => x.type === t) || {}).value || "00";
+        const jam = g("hour") === "24" ? "00" : g("hour");
+        return g("year") + "-" + g("month") + "-" + g("day") + " " + jam + ":" + g("minute") + ":" + g("second");
+      } catch (e) {
+        const d = new Date();
+        const pad = n => String(n).padStart(2, "0");
+        return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " +
+               pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+      }
     }
 
     function ensureDraftPackageMeta() {
       if (!state.inputDraft.draftPackageId) {
-        state.inputDraft.draftPackageId = "EXCD" + String(Date.now()).slice(-6);
+        state.inputDraft.draftPackageId = "EXCD" + String(Date.now()).slice(-8) + String(Math.floor(Math.random() * 90) + 10);
       }
       if (!state.inputDraft.draftInputTime) {
         state.inputDraft.draftInputTime = nowStamp();
@@ -1987,18 +2070,17 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (!rawStr) return 0;
       const s = String(rawStr).trim();
       if (!s) return 0;
-      const direct = Date.parse(s.replace(" ", "T"));
-      if (!isNaN(direct) && direct > 0) return direct;
+      // Timestamp naif dari server = jam dinding WIT (UTC+9), bukan zona HP.
+      const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+      if (mIso) {
+        return Date.UTC(+mIso[1], +mIso[2] - 1, +mIso[3], +(mIso[4] || 0), +(mIso[5] || 0), +(mIso[6] || 0)) - 9 * 3600000;
+      }
       const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
       if (m) {
-        const dd = parseInt(m[1], 10);
-        const mm = parseInt(m[2], 10) - 1;
-        const yyyy = parseInt(m[3], 10);
-        const hh = parseInt(m[4] || "0", 10);
-        const min = parseInt(m[5] || "0", 10);
-        const ss = parseInt(m[6] || "0", 10);
-        return new Date(yyyy, mm, dd, hh, min, ss).getTime();
+        return Date.UTC(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) - 9 * 3600000;
       }
+      const direct = Date.parse(s.replace(" ", "T"));
+      if (!isNaN(direct) && direct > 0) return direct;
       return 0;
     }
 
@@ -2009,11 +2091,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const bulanPendek = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
       const ms = parseDateTimeToMillis(s);
       if (ms > 0) {
-        const d = new Date(ms);
+        // Tampilkan jam WIT apa adanya (geser epoch +9 lalu baca UTC).
+        const d = new Date(ms + 9 * 3600000);
         const pad = n => String(n).padStart(2, "0");
-        const tgl = `${pad(d.getDate())} ${bulanPendek[d.getMonth()]} ${d.getFullYear()}`;
+        const tgl = `${pad(d.getUTCDate())} ${bulanPendek[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
         const hasTime = s.includes(":");
-        const jam = hasTime ? `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} WIT` : "Update Lokasi Harian";
+        const jam = hasTime ? `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} WIT` : "Update Lokasi Harian";
         return `${tgl} • ${jam}`;
       }
       return s;
@@ -2325,7 +2408,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       ctx.fillStyle = "#38BDF8";
       ctx.fillRect(0, h - barHeight, w, Math.max(2, Math.round(barHeight * 0.045)));
 
-      const idPaket = state.inputDraft.draftPackageId || ("EXCD" + String(Date.now()).slice(-6));
+      const idPaket = state.inputDraft.draftPackageId || ("EXCD" + String(Date.now()).slice(-8) + String(Math.floor(Math.random() * 90) + 10));
       const shopName = state.activeShop || "MITRA OLSHOP";
       const totalTagihanStr = rupiah(getCurrentDraftTotalTagihan());
       const waktuInput = state.inputDraft.draftInputTime || nowStamp();
@@ -2470,6 +2553,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const file = targetInput && targetInput.files && targetInput.files[0];
       if (!file) return;
       if (targetInput) targetInput.value = "";
+      if (file.type && !file.type.startsWith("image/")) {
+        showToast("⚠️ File bukan gambar. Pilih foto paket.", "#991B1B");
+        return;
+      }
 
       showToast("Memproses foto ukuran asli & watermark...", "#3B82F6");
       const reader = new FileReader();
@@ -2490,7 +2577,13 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           renderApp();
           showToast("✓ Foto ukuran asli berhasil diberi watermark!", "#059669");
         };
+        img.onerror = function() {
+          showToast("⚠️ Foto gagal dibaca. Coba foto lain.", "#991B1B");
+        };
         img.src = e.target.result;
+      };
+      reader.onerror = function() {
+        showToast("⚠️ Foto gagal dibaca. Coba foto lain.", "#991B1B");
       };
       reader.readAsDataURL(file);
     }
@@ -2992,7 +3085,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const d = state.inputDraft;
       return (
         d.customerName.trim() !== "" &&
-        d.customerPhone.trim() !== "" &&
+        normalizeIndoPhone(d.customerPhone).length >= 9 &&
         d.address.trim() !== "" &&
         d.areaName.trim() !== "" &&
         d.zonaId.trim() !== "" &&
@@ -3006,7 +3099,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function isPickupFormComplete() {
       const p = state.pickupDraft;
-      return p.lokasi.trim() !== "" && p.estimasi.trim() !== "" && p.hp.trim() !== "";
+      return p.lokasi.trim() !== "" && p.estimasi.trim() !== "" && normalizeIndoPhone(p.hp).length >= 9;
     }
 
     function refreshLiveFormState() {
@@ -3057,11 +3150,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       return (db.olshops || []).find(ol => {
         const idMatch = String(ol.id || "").trim().toLowerCase() === inputId;
         const olPhoneNorm = normalizeIndoPhone(ol.phone);
-        const passMatch = olPhoneNorm && (
-          olPhoneNorm === inputPhoneNorm ||
-          olPhoneNorm.endsWith(inputPhoneNorm) ||
-          inputPhoneNorm.endsWith(olPhoneNorm)
-        );
+        // AUDIT: cocok persis sesudah normalisasi. Suffix-match lama lolos
+        // dengan potongan nomor (bahkan string kosong: endsWith("")=true).
+        const passMatch = !!olPhoneNorm && inputPhoneNorm.length >= 9 &&
+          olPhoneNorm === inputPhoneNorm;
         return idMatch && passMatch;
       });
     }
@@ -3095,6 +3187,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       firstDownloadDone = false;
       syncAwalRetry = 0;
       tampilLoadingSyncPortal();
+      try { prosesOutbox(false); } catch (e) {}
       try { triggerRealtimeSyncNow(); } catch (e) { sembunyiLoadingSyncPortal(); }
     }
 
@@ -3229,6 +3322,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function logoutOlshop() {
       hapusTokenPortal();
+      bersihkanCachePrivatPortal();
+      state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "", keterangan: "", fotoBase64: "" };
+      state.pickupDraft = { lokasi: "", estimasi: "", hp: "", koordinatGps: "", kloter: 1 };
+      state.searchQuery = ""; state.startDate = ""; state.endDate = "";
+      state.statusFilter = "ALL"; state.trackPage = 1; state.activeTab = "olshop_home";
       try {
         db = JSON.parse(JSON.stringify(DEFAULT_DB));
         saveSharedDb();
@@ -3325,7 +3423,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       return list.filter(p => {
         if (!state.startDate && !state.endDate) return true;
         const norm = extractPkgDateYmd(p);
-        if (!norm) return true;
+        if (!norm) return false; // tanpa tanggal tidak masuk rentang mana pun (rekapan tidak menggelembung)
         if (state.startDate && norm < state.startDate) return false;
         if (state.endDate && norm > state.endDate) return false;
         return true;
@@ -3409,9 +3507,16 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       let pageButtonsHtml = "";
       if (totalItems > 0) {
         const pages = [];
+        const pageNums = [];
         for (let i = 1; i <= totalPages; i++) {
-          pages.push(`<button type="button" onclick="goTrackPage(${i})" class="${i === state.trackPage ? 'aktif' : ''}">${i}</button>`);
+          if (i === 1 || i === totalPages || Math.abs(i - state.trackPage) <= 2) pageNums.push(i);
         }
+        let lastShown = 0;
+        pageNums.forEach(i => {
+          if (lastShown && i - lastShown > 1) pages.push(`<span class="muted">…</span>`);
+          pages.push(`<button type="button" onclick="goTrackPage(${i})" class="${i === state.trackPage ? 'aktif' : ''}">${i}</button>`);
+          lastShown = i;
+        });
         if (state.trackPage < totalPages) {
           pages.push(`<button type="button" onclick="goTrackPage(${state.trackPage + 1})">Next ›</button>`);
         }
@@ -3584,10 +3689,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function buildPickupHistoryHtml() {
+      const namaNorm = state.activeShop.trim().toLowerCase().replace(/\s+/g, " ");
+      const idNorm = String(state.activeOlshopId || "").trim().toLowerCase();
       const myPickups = (db.jemputans || []).filter(j => {
+        const jid = String(j.olshopId || j.idOlshop || "").trim().toLowerCase();
+        if (jid && idNorm && jid === idNorm) return true;
         return (
-          String(j.olshopName || "").trim().toLowerCase() === state.activeShop.trim().toLowerCase() ||
-          String(j.namaOlshop || "").trim().toLowerCase() === state.activeShop.trim().toLowerCase()
+          String(j.olshopName || "").trim().toLowerCase().replace(/\s+/g, " ") === namaNorm ||
+          String(j.namaOlshop || "").trim().toLowerCase().replace(/\s+/g, " ") === namaNorm
         );
       });
       const kelas = info => info.stateKey === "DONE" ? "s-sukses" : info.stateKey === "PICKUP_ACTIVE" ? "s-pending" : "s-siap";
@@ -3760,7 +3869,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         container.innerHTML = `
           <div class="pv">
             <h2>Halo, ${esc(state.activeShop)}</h2>
-            <div class="muted">${esc(state.activeOlshopId)} - Online - Live Real-Time</div>
+            <div class="muted">${esc(state.activeOlshopId)} - ${navigator.onLine ? "Online - Live Real-Time" : "Offline • Mode Lokal"}</div>
             <div style="margin-top:14px">${summaryStripHtml}</div>
             <div class="formcard" style="margin-top:14px">
               <div class="muted" style="font-weight:900">ESTIMASI SETORAN BERSIH</div>
@@ -3940,6 +4049,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       container.scrollTop = prevScrollTop;
     }
     function finalizeAndSubmitOlshopPackage(finalFotoBase64) {
+      submitPaketSedangProses = false;
       if (!String(finalFotoBase64 || state.inputDraft.fotoBase64 || "").startsWith("data:image")) {
         showToast("⚠️ Foto paket wajib diunggah dulu", "#991B1B");
         return;
@@ -3956,7 +4066,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const v = Number((d.volStr || "0").replace(/\./g, "")) || 0;
       const tot = h + o + v;
       const stamp = d.draftInputTime || nowStamp();
-      const resi = d.draftPackageId || ("EXCD" + String(Date.now()).slice(-6));
+      const resi = d.draftPackageId || ("EXCD" + String(Date.now()).slice(-8) + String(Math.floor(Math.random() * 90) + 10));
       const inputStatusStr = "Diinput oleh " + state.activeShop;
 
       const newPkg = {
@@ -4016,15 +4126,18 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       state.activeTab = "olshop_track";
       state.trackPage = 1;
       renderApp();
-      showToast(`✓ Resi ${resi} dibuat! (${inputStatusStr})`, "#065F46");
+      showToast(navigator.onLine
+        ? `✓ Resi ${resi} dibuat! (${inputStatusStr})`
+        : `✓ Resi ${resi} tersimpan di HP — terkirim otomatis saat online, jangan input ulang.`, "#065F46");
 
-      if (navigator.onLine && GOOGLE_SCRIPT_EXEC_URL) {
-        const payload = {
+      simpanOutbox({
+        key: "paket:" + newPkg.packageId,
+        kind: "paket",
+        olshopId: state.activeOlshopId,
+        createdAt: Date.now(),
+        payload: {
           action: "addPackage",
           olshopId: state.activeOlshopId,
-          platform: "portal",
-          appVersion: String(PORTAL_VERSION),
-          portalVersion: String(PORTAL_VERSION),
           idPaket: newPkg.packageId,
           namaOlshop: newPkg.olshopName,
           olshopName: newPkg.olshopName,
@@ -4045,34 +4158,13 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           tanggalSelesai: newPkg.tanggalSelesai,
           diinputOleh: inputStatusStr,
           inputStatus: inputStatusStr
-        };
-        if (newPkg.fotoBukti && String(newPkg.fotoBukti).startsWith("data:image")) {
-          payload.fotoBase64 = newPkg.fotoBukti;
         }
-
-        if (authToken) payload.token = authToken;
-        const body = new URLSearchParams();
-        Object.keys(payload).forEach(k => body.append(k, payload[k]));
-        fetch(GOOGLE_SCRIPT_EXEC_URL, {
-          method: "POST",
-          body: body,
-          headers: { "Content-Type": "application/x-www-form-urlencoded" }
-        }).then(r => r.json()).then(res => {
-          if (tanganiKodeAuthPortal(res)) {
-            showToast("⚠️ Paket belum tersimpan di server. Login ulang lalu input lagi.", "#991B1B");
-            return;
-          }
-          if (res.status === "success") {
-            showToast(`✓ Resi & Foto tersimpan di Server!`, "#065F46");
-            triggerRealtimeSyncNow();
-          } else {
-            showToast("⚠️ Server menolak simpan paket. Cek lagi sebelum input ulang.", "#991B1B");
-          }
-        }).catch(() => { showToast("⚠️ Paket belum terkirim ke server — tetap tampil di Portal, jangan input ulang, cek koneksi lalu Sync.", "#991B1B"); });
-      }
+      });
+      prosesOutbox(true);
     }
 
     function submitOlshopPackage() {
+      if (submitPaketSedangProses) return;
       if (!hasOlshopDraftPhoto()) {
         showToast("⚠️ Foto paket wajib diunggah dulu", "#991B1B");
         return;
@@ -4081,7 +4173,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         showToast("⚠️ Semua kolom bertanda * wajib diisi!", "#991B1B");
         return;
       }
+      submitPaketSedangProses = true;
       ensureDraftPackageMeta();
+      state.inputDraft.draftInputTime = nowStamp(); // tanggal = waktu submit, bukan waktu buka draft/foto lama
       clearTimeout(watermarkDebounceTimer);
       if (state.inputDraft.rawPhotoBase64) {
         refreshWatermarkIfPhotoExists((finalFotoUrl) => {
@@ -4093,8 +4187,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function executePickupSubmission(resolvedCoords) {
+      submitJemputSedangProses = false;
       const p = state.pickupDraft;
-      const jId = "JPT-" + String(Date.now()).slice(-4);
+      const jId = "JPT-" + String(Date.now()).slice(-8) + String(Math.floor(Math.random() * 90) + 10);
       const stamp = nowStamp();
       const alamatToko = p.lokasi.trim();
       const koordinatOlshop = (resolvedCoords && String(resolvedCoords).trim())
@@ -4126,39 +4221,36 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
       state.pickupDraft.estimasi = "";
       renderApp();
-      showToast(`✓ Permintaan Jemput & Koordinat Olshop terkirim!`, "#065F46");
-
-      if (navigator.onLine && GOOGLE_SCRIPT_EXEC_URL) {
-        const body = new URLSearchParams();
-        body.append("action", "tambahJemput");
-        body.append("idTugas", newJpt.idTugas);
-        body.append("namaOlshop", newJpt.olshopName);
-        body.append("alamat", newJpt.address);
-        body.append("lokasiOlshop", newJpt.lokasiOlshop);
-        body.append("noHpOlshop", formatSpreadsheetPhone(newJpt.hpOlshop));
-        body.append("estimasiPaket", newJpt.estimasiPaket);
-        body.append("tanggalJemput", newJpt.tanggalJemput);
-        body.append("olshopId", state.activeOlshopId);
-        tambahAuthPortal(body);
-        fetch(GOOGLE_SCRIPT_EXEC_URL, {
-          method: "POST",
-          body: body,
-          headers: { "Content-Type": "application/x-www-form-urlencoded" }
-        }).then(r => r.json()).then(res => {
-          if (tanganiKodeAuthPortal(res)) {
-            showToast("⚠️ Minta jemput belum tersimpan di server. Login ulang lalu minta lagi.", "#991B1B");
-            return;
-          }
-          triggerRealtimeSyncNow();
-        }).catch(() => {});
-      }
+      showToast(navigator.onLine
+        ? "✓ Permintaan jemput dibuat, mengirim ke server..."
+        : "✓ Permintaan jemput tersimpan di HP — terkirim otomatis saat online.", "#065F46");
+      simpanOutbox({
+        key: "jemput:" + newJpt.idTugas + "|" + newJpt.olshopName.toLowerCase(),
+        kind: "jemput",
+        olshopId: state.activeOlshopId,
+        createdAt: Date.now(),
+        payload: {
+          action: "tambahJemput",
+          idTugas: newJpt.idTugas,
+          namaOlshop: newJpt.olshopName,
+          alamat: newJpt.address,
+          lokasiOlshop: newJpt.lokasiOlshop,
+          noHpOlshop: formatSpreadsheetPhone(newJpt.hpOlshop),
+          estimasiPaket: newJpt.estimasiPaket,
+          tanggalJemput: newJpt.tanggalJemput,
+          olshopId: state.activeOlshopId
+        }
+      });
+      prosesOutbox(true);
     }
 
     function submitPickupRequest() {
+      if (submitJemputSedangProses) return;
       if (!isPickupFormComplete()) {
         showToast("⚠️ Lengkapi lokasi olshop, estimasi paket & no HP!", "#991B1B");
         return;
       }
+      submitJemputSedangProses = true;
 
       if (state.pickupDraft.koordinatGps && String(state.pickupDraft.koordinatGps).trim()) {
         executePickupSubmission(state.pickupDraft.koordinatGps);
@@ -4428,9 +4520,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         "JANUARI", "FEBRUARI", "MARET", "APRIL", "MEI", "JUNI",
         "JULI", "AGUSTUS", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DESEMBER"
       ];
-      const now = new Date();
-      const pad = n => String(n).padStart(2, "0");
-      return `${pad(now.getDate())} ${bulanIndo[now.getMonth()]} ${now.getFullYear()} • ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+      const st = nowStamp(); // WIT
+      const tgl = st.substring(0, 10).split("-");
+      return `${tgl[2]} ${bulanIndo[parseInt(tgl[1], 10) - 1]} ${tgl[0]} • ${st.substring(11)} WIT`;
     }
 
 
@@ -5020,7 +5112,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           p.tanggalSelesai || ""
         ]);
       });
-      const csvContent = "\uFEFF" + rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+      const csvContent = "\uFEFF" + rows.map(r => r.map(c => {
+        let v = String(c);
+        if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; // anti formula-injection Excel
+        return `"${v.replace(/"/g, '""')}"`;
+      }).join(",")).join("\n");
       const fileName = `Rekap_${state.activeShop.replace(/\s+/g, "_")}.csv`;
       const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
       const { isIos } = detectBrowserPlatform();
@@ -5054,7 +5150,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           : "w-2 h-2 rounded-full bg-amber-400 shrink-0";
       }
       if (txt) {
-        txt.textContent = "Online - Live Real-Time";
+        txt.textContent = subtitleText || (isOnline ? "Online - Live Real-Time" : "Offline • Mode Lokal");
       }
     }
 
@@ -5161,7 +5257,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           if (versionBaselinePending) {
             versionBaselinePending = false;
             if (version === lastServerVersion) {
-              scheduleNextRealtimeSync(SYNC_TICK_MS);
+              scheduleNextRealtimeSync(FULL_SYNC_INTERVAL_MS);
             } else {
               pendingServerVersion = version;
               handedOffToFullSync = true;
@@ -5188,7 +5284,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
             return;
           }
           syncBackoffMs = FULL_SYNC_INTERVAL_MS;
-          scheduleNextRealtimeSync(SYNC_TICK_MS);
+          scheduleNextRealtimeSync(FULL_SYNC_INTERVAL_MS);
         })
         .catch(() => {
           updateHeaderSyncBadge(navigator.onLine, navigator.onLine ? "Online • Menyambung Ulang..." : "Offline • Mode Lokal");
@@ -5215,16 +5311,21 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (tersaring && state.activeShop) {
         // Ganti akun di HP yang sama: sisa lokal akun lain tidak boleh
         // ikut terbawa grace period snapshot tersaring.
-        const namaSaya = state.activeShop.trim().toLowerCase();
+        const namaSaya = state.activeShop.trim().toLowerCase().replace(/\s+/g, " ");
         const idSaya = String(state.activeOlshopId || "").trim().toLowerCase();
         const milikSaya = (row) =>
-          String(row.olshopId || row.idOlshop || "").trim().toLowerCase() === idSaya ||
-          String(row.olshopName || row.namaOlshop || "").trim().toLowerCase() === namaSaya;
+          (!!idSaya && String(row.olshopId || row.idOlshop || "").trim().toLowerCase() === idSaya) ||
+          String(row.olshopName || row.namaOlshop || "").trim().toLowerCase().replace(/\s+/g, " ") === namaSaya;
         db.packages = (db.packages || []).filter(milikSaya);
         db.jemputans = (db.jemputans || []).filter(milikSaya);
+        // AUDIT: server mode lunak bisa membalas data semua olshop walau
+        // token ada; cache HP ini hanya boleh berisi milik sendiri.
+        if (Array.isArray(data.packages)) data.packages = data.packages.filter(milikSaya);
+        if (Array.isArray(data.jemputan)) data.jemputan = data.jemputan.filter(milikSaya);
       }
       const oldSignature = computeDbSignature(db);
       const confirmedKeys = loadConfirmedSyncKeys();
+      const preservedSyncKeys = new Set();
       const nowMs = Date.now();
 
       if (Array.isArray(data.olshop) && (data.olshop.length || tersaring)) db.olshops = data.olshop;
@@ -5249,6 +5350,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           data.packages, db.packages || [], packageSyncKey,
           confirmedKeys, nowMs, LOCAL_PACKAGE_GRACE_MS
         );
+        (replaced.preservedKeys || []).forEach(k => preservedSyncKeys.add(k));
         replaced.serverKeys.forEach(k => confirmedKeys.add(k));
         const serverKeySet = new Set(replaced.serverKeys);
         replaced.list.forEach(pkg => {
@@ -5280,14 +5382,17 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           data.jemputan, db.jemputans || [], pickupSyncKey,
           confirmedKeys, nowMs, LOCAL_PICKUP_GRACE_MS
         );
+        (replacedJpt.preservedKeys || []).forEach(k => preservedSyncKeys.add(k));
         replacedJpt.serverKeys.forEach(k => confirmedKeys.add(k));
         db.jemputans = replacedJpt.list;
       }
 
       if (confirmedKeys.size > 8000) {
         const fresh = new Set();
-        (db.packages || []).forEach(pkg => { const k = packageSyncKey(pkg); if (k) fresh.add(k); });
-        (db.jemputans || []).forEach(jpt => { const k = pickupSyncKey(jpt); if (k) fresh.add(k); });
+        // Item grace yang belum terkonfirmasi TIDAK boleh ikut jadi
+        // "terkonfirmasi" saat prune, atau sync berikutnya membuangnya.
+        (db.packages || []).forEach(pkg => { const k = packageSyncKey(pkg); if (k && !preservedSyncKeys.has(k)) fresh.add(k); });
+        (db.jemputans || []).forEach(jpt => { const k = pickupSyncKey(jpt); if (k && !preservedSyncKeys.has(k)) fresh.add(k); });
         saveConfirmedSyncKeys(fresh);
       } else {
         saveConfirmedSyncKeys(confirmedKeys);
@@ -5312,6 +5417,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function finishSyncSuccess(hasChanged, silent) {
       sembunyiLoadingSyncPortal();
+      try { prosesOutbox(false); } catch (e) {}
       const wasFirstDownload = !firstDownloadDone;
       firstDownloadDone = true;
       sheetLoaded = true;
@@ -5338,7 +5444,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           applyRealtimeUiUpdate();
         }
       }
-      scheduleNextRealtimeSync(lightweightVersionMode === true ? SYNC_TICK_MS : FULL_SYNC_INTERVAL_MS);
+      scheduleNextRealtimeSync(FULL_SYNC_INTERVAL_MS);
     }
 
     function finishSyncFailure(silent) {
@@ -5419,6 +5525,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     window.addEventListener("online", () => {
       updateHeaderSyncBadge(true, "Online • Live Real-Time");
+      try { prosesOutbox(true); } catch (e) {}
       nextSyncDueAt = Math.min(nextSyncDueAt, Date.now());
       ensureSyncTick();
       tickSyncCheck();
@@ -5600,7 +5707,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       try { renderApp(); } catch (_e) {}
     }
     try { ensureSyncTick(); } catch (e) {}
-    try { syncFromGoogleScript(true); } catch (e) {}
+    if (state.isLoggedIn) { try { tampilLoadingSyncPortal(); } catch (e) {} }
+    try { syncFromGoogleScript(true); } catch (e) { try { sembunyiLoadingSyncPortal(); } catch (e2) {} }
   </script>
 
 <script id="pilihan-wa-biasa-bisnis-20261214">
@@ -5728,6 +5836,7 @@ document.addEventListener('click', function (e) {
   // Bungkus pembuka modal: catat hanya bila benar-benar terbuka sesudahnya.
   [["requestCameraAndOpen", "liveCameraModal"], ["openPhotoModal", "photoViewModal"],
    ["openMapModal", "mapModal"], ["openBrowserDownloadModal", "browserDownloadModal"],
+   ["chatWaCustomer", "waChoiceModal"],
    ["pilihWaApp", "waPilihanOverlay"], ["openRekapPreviewFullscreen", "rekapZoom"]
   ].forEach(function (pair) {
     var asli = window[pair[0]];
