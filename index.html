@@ -3085,10 +3085,28 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       let res = null;
       let jaringanGagal = false;
       try {
-        res = await apiPortalPost({
-          action: "loginToken", role: "olshop",
-          id: inputIdRaw, password: state.loginPhoneDraft.trim()
-        }, 30000);
+        // 19 Des 2026: nomor HP di sheet tidak seragam (sebagian tersimpan
+        // tanpa 0 di depan, mis. 81xx; sebagian 081xx) dan server lama
+        // mencocokkan persis salah satu bentuk. Olshop mengetik bentuk
+        // wajar 081xx/628xx/8xx harus tetap masuk: coba kandidat format
+        // yang setara, berhenti di yang diterima server.
+        const ketik = state.loginPhoneDraft.trim();
+        const digitKetik = ketik.replace(/\D/g, "");
+        let kandidat = [ketik];
+        if (digitKetik.length >= 9) {
+          let inti = digitKetik;
+          if (inti.startsWith("62")) inti = inti.slice(2);
+          else if (inti.startsWith("0")) inti = inti.slice(1);
+          kandidat = [ketik, "0" + inti, inti, "62" + inti]
+            .filter((v, i, a) => v && a.indexOf(v) === i);
+        }
+        for (const kred of kandidat) {
+          res = await apiPortalPost({
+            action: "loginToken", role: "olshop",
+            id: inputIdRaw, password: kred
+          }, 30000);
+          if (!(res && res.kode === "LOGIN_GAGAL")) break;
+        }
       } catch (e) { jaringanGagal = true; }
       loginSedangProses = false;
 
