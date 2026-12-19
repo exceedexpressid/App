@@ -1814,14 +1814,19 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const seen = new Set();
       const list = [];
       const serverKeys = [];
+      // Konsistensi 19 Des 2026: satu resi satu baris, baris TERAKHIR
+      // menang (sama server dedupePaket_ + app kurir). First-wins lama
+      // membuat Portal beda angka/penginput dari master & kurir.
+      const petaServer = new Map(); const urutanServer = [];
       (serverList || []).forEach(item => {
         const key = keyOf(item);
-        if (key) {
-          if (seen.has(key)) return; // dobel di server tidak ikut menumpuk
-          seen.add(key);
-          serverKeys.push(key);
-        }
-        list.push(item);
+        if (!key) { urutanServer.push(item); return; }
+        if (!petaServer.has(key)) urutanServer.push(key);
+        petaServer.set(key, item);
+      });
+      urutanServer.forEach(x => {
+        if (typeof x === "string") { seen.add(x); serverKeys.push(x); list.push(petaServer.get(x)); }
+        else list.push(x);
       });
       const preservedKeys = [];
       const droppedKeys = [];
