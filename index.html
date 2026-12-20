@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v25-20261220">
+  <meta name="portal-versi" content="v26-20261220">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -1115,6 +1115,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     let submitPaketSedangProses = false;
     let submitJemputSedangProses = false;
     let outboxSedangProses = false;
+    let sharedDbStorageError = false;
+    let duplikatPaketTerkonfirmasi = "";
+    let duplikatJemputTerkonfirmasi = "";
 
     function simpanTokenPortal(token, exp, expWit, sub) {
       authToken = String(token || "");
@@ -1777,7 +1780,16 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
       try {
         localStorage.setItem(SHARED_STORAGE_KEY, leanDbJson);
-      } catch (e) {}
+        sharedDbStorageError = false;
+        return true;
+      } catch (e) {
+        // Gagal simpan = cache lama (termasuk paket yang sudah terhapus di
+        // server) tetap di disk dan hidup lagi saat Portal dibuka ulang.
+        // Nyalakan indikator penyimpanan, jangan diam.
+        sharedDbStorageError = true;
+        try { updateOutboxIndicator(); } catch (e2) {}
+        return false;
+      }
     }
 
     // === SYNC-CORE-START (fungsi murni: signature + replace snapshot) ===
@@ -1820,14 +1832,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function packageSyncKey(pkg) {
-      const id = String((pkg && pkg.packageId) || "").trim();
+      const id = String((pkg && pkg.packageId) || "").trim().toUpperCase();
       return id ? "P:" + id : "";
     }
 
     function pickupSyncKey(jpt) {
-      const id = String((jpt && (jpt.idTugas || jpt.idJemput)) || "").trim();
+      const id = String((jpt && (jpt.idTugas || jpt.idJemput)) || "").trim().toUpperCase();
       if (!id) return "";
-      const shop = String((jpt && (jpt.olshopName || jpt.namaOlshop)) || "").trim().toLowerCase();
+      const shop = String((jpt && (jpt.olshopName || jpt.namaOlshop)) || "").trim().toLowerCase().replace(/\s+/g, " ");
       return "J:" + id + "|" + shop;
     }
 
@@ -1835,7 +1847,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     // Satu-satunya pengecualian: item lokal yang BELUM PERNAH terkonfirmasi
     // server dan masih sangat baru (baru diinput, server belum mencatat).
     // Item yang pernah terkonfirmasi lalu hilang dari server = terhapus, ikut hilang.
-    function buildReplacedList(serverList, localList, keyOf, confirmedKeys, nowMs, graceMs) {
+    function buildReplacedList(serverList, localList, keyOf, confirmedKeys, nowMs, graceMs, outboxKeys) {
       const seen = new Set();
       const list = [];
       const serverKeys = [];
@@ -1843,9 +1855,18 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       // menang (sama server dedupePaket_ + app kurir). First-wins lama
       // membuat Portal beda angka/penginput dari master & kurir.
       const petaServer = new Map(); const urutanServer = [];
+      const seenTanpaId = new Set();
       (serverList || []).forEach(item => {
         const key = keyOf(item);
-        if (!key) { urutanServer.push(item); return; }
+        if (!key) {
+          // Baris server tanpa id: duplikat persis cukup satu, jangan
+          // menggelembungkan daftar & hitungan.
+          const sid = syncStableStringify(item);
+          if (seenTanpaId.has(sid)) return;
+          seenTanpaId.add(sid);
+          urutanServer.push(item);
+          return;
+        }
         if (!petaServer.has(key)) urutanServer.push(key);
         petaServer.set(key, item);
       });
@@ -1862,7 +1883,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         const createdAt = Number(item && item._localCreatedAt) || 0;
         const ageMs = nowMs - createdAt;
         const stillVeryNew = createdAt > 0 && ageMs >= -60000 && ageMs < graceMs;
-        if (stillVeryNew && !(confirmedKeys && confirmedKeys.has(key))) {
+        // Masih di outbox = belum terkirim: tidak boleh hilang dari daftar
+        // hanya karena grace 24 jam lewat (olshop mengira hilang lalu
+        // input ulang = duplikat). Tanpa outbox + lewat grace = hantu, buang.
+        const masihDiOutbox = !!(outboxKeys && outboxKeys.has(key));
+        if (masihDiOutbox || (stillVeryNew && !(confirmedKeys && confirmedKeys.has(key)))) {
           seen.add(key);
           preserved.push(item);
           preservedKeys.push(key);
@@ -1923,7 +1948,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     function updateOutboxIndicator() {
       const el = document.getElementById("outboxBadge");
       if (!el) return;
-      if (outboxStorageError) {
+      if (outboxStorageError || sharedDbStorageError) {
         el.textContent = "⚠️ Penyimpanan penuh";
         el.classList.remove("hidden");
         return;
@@ -1947,6 +1972,184 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       }
       return ok;
     }
+    function outboxSyncKey(item) {
+      if (!item || !item.payload) return "";
+      if (item.kind === "paket") return packageSyncKey({ packageId: item.payload.idPaket });
+      if (item.kind === "jemput") return pickupSyncKey({ idTugas: item.payload.idTugas, olshopName: item.payload.namaOlshop });
+      return "";
+    }
+    function outboxMilikSaya(item) {
+      if (!item) return false;
+      const id = String(item.olshopId || "").trim().toLowerCase();
+      if (id) return id === String(state.activeOlshopId || "").trim().toLowerCase();
+      const nama = String((item.payload && (item.payload.namaOlshop || item.payload.olshopName)) || "").trim().toLowerCase().replace(/\s+/g, " ");
+      return !!nama && nama === String(state.activeShop || "").trim().toLowerCase().replace(/\s+/g, " ");
+    }
+    // Kunci sync semua item outbox milik toko ini yang belum terkirim:
+    // dipakai label per kartu + perlindungan grace saat sync.
+    function kunciOutboxBelumTerkirim() {
+      const set = new Set();
+      muatOutbox().forEach(x => {
+        if (!outboxMilikSaya(x)) return;
+        const k = outboxSyncKey(x);
+        if (k) set.add(k);
+      });
+      return set;
+    }
+    function labelBelumTerkirimHtml() {
+      return `<span class="status" style="float:none;display:inline-block;background:rgba(245,158,11,.22);color:#FBBF24;border:1px solid rgba(245,158,11,.6);line-height:1.5">⏳ BELUM TERKIRIM — jangan input ulang</span>`;
+    }
+    // Item outbox yang ternyata sudah ada di snapshot server dibuang saat
+    // sync: mengirim ulang addPackage/tambahJemput bisa menimpa status
+    // terbaru (mis. SUKSES kembali SIAP ANTAR) / membuat jemputan dobel.
+    function bersihkanOutboxTerkonfirmasi(serverPaketKeys, serverJemputKeys) {
+      if (!serverPaketKeys && !serverJemputKeys) return 0;
+      const sebelum = muatOutbox();
+      const sesudah = sebelum.filter(x => {
+        if (!outboxMilikSaya(x)) return true;
+        const k = outboxSyncKey(x);
+        if (!k) return true;
+        if (x.kind === "paket" && serverPaketKeys && serverPaketKeys.has(k)) return false;
+        if (x.kind === "jemput" && serverJemputKeys && serverJemputKeys.has(k)) return false;
+        return true;
+      });
+      const terbuang = sebelum.length - sesudah.length;
+      if (terbuang > 0) {
+        simpanOutboxList(sesudah);
+        updateOutboxIndicator();
+      }
+      return terbuang;
+    }
+    // Baris outbox yang hilang dari cache lokal (mis. terbuang grace versi
+    // lama) dipulihkan dari payload outbox saat sync, berlabel belum
+    // terkirim, bukan hilang diam-diam.
+    function pulihkanBarisOutbox() {
+      let ditambah = 0;
+      const adaPaket = new Set((db.packages || []).map(p => packageSyncKey(p)).filter(Boolean));
+      const adaJemput = new Set((db.jemputans || []).map(j => pickupSyncKey(j)).filter(Boolean));
+      muatOutbox().forEach(x => {
+        if (!outboxMilikSaya(x) || !x.payload) return;
+        const k = outboxSyncKey(x);
+        if (!k) return;
+        const pl = x.payload;
+        if (x.kind === "paket" && !adaPaket.has(k)) {
+          adaPaket.add(k);
+          db.packages = [{
+            packageId: pl.idPaket, olshopId: x.olshopId || state.activeOlshopId,
+            olshopName: pl.namaOlshop || pl.olshopName || state.activeShop,
+            customerName: pl.namaCustomer || "", customerPhone: pl.noHpCustomer || "",
+            address: pl.alamatLengkap || "", areaAntar: pl.areaAntar || "",
+            hargaPaket: Number(pl.hargaPaket) || 0, ongkirKode: pl.ongkirKode || "",
+            ongkirDasar: Number(pl.ongkirDasar) || 0, tambahanOngkir: Number(pl.tambahanOngkir) || 0,
+            totalTagihan: Number(pl.totalTagihan) || 0, status: pl.status || "SIAP ANTAR",
+            metodeBayar: pl.metodeBayar || "", keterangan: pl.keterangan || "",
+            kurirId: pl.kurirId || "", kurirNama: "", fotoBukti: "",
+            tanggalMulai: pl.tanggalMulai || "", tanggalSelesai: pl.tanggalSelesai || "",
+            statusPencairan: "Belum Cair",
+            dateString: String(pl.tanggalMulai || "").substring(0, 10),
+            diinputOleh: pl.diinputOleh || pl.inputStatus || "",
+            _localCreatedAt: Number(x.createdAt) || Date.now()
+          }, ...(db.packages || [])];
+          ditambah++;
+        } else if (x.kind === "jemput" && !adaJemput.has(k)) {
+          adaJemput.add(k);
+          db.jemputans = [{
+            idJemput: pl.idTugas, idTugas: pl.idTugas,
+            olshopId: x.olshopId || state.activeOlshopId,
+            olshopName: pl.namaOlshop || state.activeShop,
+            address: pl.alamat || "", lokasiOlshop: pl.lokasiOlshop || pl.alamat || "",
+            hpOlshop: pl.noHpOlshop || "", estimasiPaket: pl.estimasiPaket || "",
+            status: "MENUNGGU", kurirId: "", kurirNama: "",
+            tanggalJemput: pl.tanggalJemput || "", tanggal: pl.tanggalJemput || "",
+            kloter: 1, _localCreatedAt: Number(x.createdAt) || Date.now()
+          }, ...(db.jemputans || [])];
+          ditambah++;
+        }
+      });
+      return ditambah;
+    }
+    // Foto cache paket yang sudah tidak ada di snapshot server (dan tidak
+    // di outbox) dibersihkan saat sync: foto hantu memenuhi penyimpanan HP
+    // sampai outbox/cache gagal simpan.
+    function bersihkanFotoHantuPortal(idSah) {
+      const sah = new Set();
+      (idSah || []).forEach(id => {
+        const t = String(id || "").trim();
+        if (t) { sah.add(t); sah.add(t.toUpperCase()); }
+      });
+      try {
+        muatOutbox().forEach(x => {
+          if (x.kind === "paket" && x.payload && x.payload.idPaket) {
+            sah.add(String(x.payload.idPaket).trim());
+            sah.add(String(x.payload.idPaket).trim().toUpperCase());
+          }
+        });
+      } catch (e) {}
+      const boleh = id => sah.has(String(id || "").trim()) || sah.has(String(id || "").trim().toUpperCase());
+      let terhapus = 0;
+      try {
+        const hapus = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith("exceed_photo_") && !boleh(k.slice("exceed_photo_".length))) hapus.push(k);
+        }
+        hapus.forEach(k => { try { localStorage.removeItem(k); terhapus++; } catch (e) {} });
+      } catch (e) {}
+      try {
+        Object.keys(memoryPhotoCache).forEach(k => {
+          if (!boleh(k)) { delete memoryPhotoCache[k]; terhapus++; }
+        });
+      } catch (e) {}
+      try {
+        if (typeof openPhotoIdb === "function") {
+          openPhotoIdb().then(idb => {
+            if (!idb) return;
+            try {
+              const store = idb.transaction(PHOTO_IDB_STORE, "readwrite").objectStore(PHOTO_IDB_STORE);
+              const req = store.openCursor();
+              req.onsuccess = function(e) {
+                const cur = e.target.result;
+                if (!cur) return;
+                if (!boleh(cur.key)) cur.delete();
+                cur.continue();
+              };
+            } catch (e) {}
+          });
+        }
+      } catch (e) {}
+      return terhapus;
+    }
+    // Cek duplikat input: paket hari ini dengan HP + alamat + harga sama
+    // persis (termasuk yang masih belum terkirim) hampir pasti input ulang.
+    function cariDuplikatPaketHariIni(packages, kandidat, hariIni) {
+      const hp = normalizeIndoPhone(kandidat && kandidat.customerPhone);
+      const alamat = String((kandidat && kandidat.address) || "").trim().toLowerCase().replace(/\s+/g, " ");
+      const harga = Number(kandidat && kandidat.hargaPaket) || 0;
+      if (!hp || !alamat) return null;
+      const idKandidat = String((kandidat && kandidat.packageId) || "").trim().toUpperCase();
+      return (packages || []).find(p => {
+        const st = String(p.status || "").trim().toUpperCase();
+        if (st === "CANCEL" || st === "BATAL") return false;
+        if (idKandidat && String(p.packageId || "").trim().toUpperCase() === idKandidat) return false;
+        if (extractPkgDateYmd(p) !== hariIni) return false;
+        return normalizeIndoPhone(p.customerPhone) === hp &&
+          String(p.address || "").trim().toLowerCase().replace(/\s+/g, " ") === alamat &&
+          (Number(p.hargaPaket) || 0) === harga;
+      }) || null;
+    }
+    function cariDuplikatJemputHariIni(jemputans, kandidat, hariIni) {
+      const estimasi = String((kandidat && kandidat.estimasiPaket) || "").trim().toLowerCase().replace(/\s+/g, " ");
+      const nama = String((kandidat && kandidat.olshopName) || "").trim().toLowerCase().replace(/\s+/g, " ");
+      if (!estimasi) return null;
+      return (jemputans || []).find(j => {
+        const st = String(j.status || "MENUNGGU").trim().toUpperCase();
+        if (st === "SELESAI" || st === "SUDAH DIJEMPUT" || st === "DONE" ||
+            st === "BATAL" || st === "DIBATALKAN" || st === "CANCEL" || st === "CANCELLED") return false;
+        if (nama && String(j.olshopName || j.namaOlshop || "").trim().toLowerCase().replace(/\s+/g, " ") !== nama) return false;
+        if (String(j.tanggalJemput || j.tanggal || "").substring(0, 10) !== hariIni) return false;
+        return String(j.estimasiPaket || "").trim().toLowerCase().replace(/\s+/g, " ") === estimasi;
+      }) || null;
+    }
     function catatGagalOutbox(key) {
       const list = muatOutbox();
       const it = list.find(x => x.key === key);
@@ -1968,6 +2171,15 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       try {
         for (const item of milikSaya) {
           if (!navigator.onLine) break;
+          // Sudah terkonfirmasi ada di server (sync selesai di tengah
+          // jalan): jangan kirim ulang, cukup buang dari antrean.
+          const syncKeyItem = outboxSyncKey(item);
+          if (syncKeyItem && typeof loadConfirmedSyncKeys === "function" &&
+              loadConfirmedSyncKeys().has(syncKeyItem)) {
+            simpanOutboxList(muatOutbox().filter(x => x.key !== item.key));
+            terkirim++;
+            continue;
+          }
           const body = new URLSearchParams();
           Object.keys(item.payload || {}).forEach(k => body.append(k, item.payload[k]));
           if (item.kind === "paket") {
@@ -2005,6 +2217,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       } finally {
         outboxSedangProses = false;
         updateOutboxIndicator();
+        // Label BELUM TERKIRIM di kartu harus hilang begitu terkirim,
+        // walau snapshot server berikutnya tidak berubah.
+        if (terkirim > 0 && typeof applyRealtimeUiUpdate === "function") {
+          try { applyRealtimeUiUpdate(); } catch (e) {}
+        }
       }
       if (terkirim > 0) {
         if (beriToast) showToast("✓ " + terkirim + " data tersimpan berhasil terkirim ke server!", "#065F46");
@@ -3549,6 +3766,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       }
 
       const kelasStatus = st => st === "SUKSES" ? "s-sukses" : st === "PENDING" ? "s-pending" : (st === "CANCEL" || st === "BATAL") ? "s-cancel" : "s-siap";
+      const belumTerkirimKeys = kunciOutboxBelumTerkirim();
       const kartu = pageItems.map(pkg => {
         const st = String(pkg.status || "SIAP ANTAR").toUpperCase();
         const isCair = String(pkg.statusPencairan || "").toLowerCase() === "cair";
@@ -3565,7 +3783,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         const fotoUrl = hasPhoto ? resolvePackagePhotoUrl(pkg.fotoBukti, pkg.packageId, pkg.customerName, pkg.olshopName || pkg.namaOlshop || state.activeShop) : "";
         return `
         <div class="paket"><div class="paket-atas"><div class="paket-info">
-          <span class="status ${kelasStatus(st)}">${esc(st)}</span>
+          <span class="status ${kelasStatus(st)}">${esc(st)}</span>${belumTerkirimKeys.has(packageSyncKey(pkg)) ? labelBelumTerkirimHtml() : ""}
           <div class="resi">${esc(pkg.packageId)}</div>
           <div class="meta"><b>${esc(pkg.customerName)}</b> (${esc(pkg.areaAntar || "-")})<br>
           <img class=ikon-ai data-ikon=telepon alt=> ${esc(formatDisplayIndoPhone(pkg.customerPhone))} • <img class=ikon-ai data-ikon=lacak alt=> ${esc(pkg.address)}<br>
@@ -3602,7 +3820,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const diLacak = state.activeTab === "olshop_track";
       const stat = (filter, angka, label, oranye) =>
         `<button type="button" class="stat ${oranye ? 'oranye' : ''} ${diLacak && sf === filter ? 'aktif' : ''}" onclick="state.activeTab='olshop_track';setTrackStatusFilter('${filter}')"><b>${angka}</b><span>${label}</span></button>`;
-      return `<div class="stats">${stat('ALL', totalAllPkgs, 'TOTAL PAKET', false)}${stat('SIAP ANTAR', siap, 'SIAP ANTAR', diLacak)}${stat('SUKSES', sukses, 'SUKSES', false)}${stat('PENDING', pend, 'PENDING', false)}${stat('CANCEL', canc, 'CANCEL', false)}</div>`;
+      const belumKeysStrip = kunciOutboxBelumTerkirim();
+      const nBelumStrip = (dateFiltered || []).filter(p => belumKeysStrip.has(packageSyncKey(p))).length;
+      return `<div class="stats">${stat('ALL', totalAllPkgs, 'TOTAL PAKET', false)}${stat('SIAP ANTAR', siap, 'SIAP ANTAR', diLacak)}${stat('SUKSES', sukses, 'SUKSES', false)}${stat('PENDING', pend, 'PENDING', false)}${stat('CANCEL', canc, 'CANCEL', false)}</div>${nBelumStrip ? `<div style="margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(245,158,11,.16);border:1px solid rgba(245,158,11,.55);color:#FBBF24;font-size:11px;font-weight:900">⏳ ${nBelumStrip} paket BELUM TERKIRIM KE SERVER — terkirim otomatis, jangan input ulang</div>` : ""}`;
     }
     function findCourierProfile(identifier) {
       const raw = String(identifier || "").trim().toLowerCase();
@@ -3723,6 +3943,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         );
       });
       const kelas = info => info.stateKey === "DONE" ? "s-sukses" : info.stateKey === "PICKUP_ACTIVE" ? "s-pending" : "s-siap";
+      const belumTerkirimJemputKeys = kunciOutboxBelumTerkirim();
       return `
         <h2 style="margin-top:20px">Riwayat Minta Jemput (${myPickups.length})</h2>
         ${myPickups.length === 0
@@ -3735,7 +3956,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
               const koord = j.lokasiOlshop && j.lokasiOlshop !== j.address ? j.lokasiOlshop : "";
               return `
               <div class="paket">
-                <span class="status ${kelas(info)}">${esc(info.badgeLabel)}</span>
+                <span class="status ${kelas(info)}">${esc(info.badgeLabel)}</span>${belumTerkirimJemputKeys.has(pickupSyncKey(j)) ? labelBelumTerkirimHtml() : ""}
                 <div class="resi">Estimasi ${esc(j.estimasiPaket || "-")} Paket</div>
                 <div class="meta">🕒 Waktu: ${esc(tglJemput)}<br><img class=ikon-ai data-ikon=lacak alt=> Alamat: ${esc(alamatTeks)}${koord ? `<br>🧭 Koordinat Olshop: ${esc(koord)}` : ""}${info.hasCourier ? `<br><img class=ikon-ai data-ikon=jemput alt=> Kurir Penjemput: ${esc(info.courierName)}${info.courierArea ? ` (${esc(info.courierArea)})` : ""} • <img class=ikon-ai data-ikon=telepon alt=> ${esc(info.courierPhoneDisplay)}` : ""}</div>
                 ${info.hasCourier ? `<div class="aksi">
@@ -4123,6 +4344,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         saveLocalPhotoCache(newPkg.packageId, newPkg.fotoBukti, newPkg.customerName, newPkg.olshopName);
       }
 
+      if ((db.packages || []).some(p => packageSyncKey(p) === packageSyncKey(newPkg))) {
+        showToast("⚠️ Resi " + resi + " sudah ada — tidak diinput ulang.", "#92400E");
+        state.activeTab = "olshop_track";
+        renderApp();
+        return;
+      }
       forgetConfirmedSyncKey(packageSyncKey(newPkg));
       db.packages = [newPkg, ...(db.packages || [])];
       saveSharedDb();
@@ -4148,12 +4375,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
       state.activeTab = "olshop_track";
       state.trackPage = 1;
-      renderApp();
-      showToast(navigator.onLine
-        ? `✓ Resi ${resi} dibuat! (${inputStatusStr})`
-        : `✓ Resi ${resi} tersimpan di HP — terkirim otomatis saat online, jangan input ulang.`, "#065F46");
-
-      simpanOutbox({
+      // Outbox disimpan sebelum render agar kartu langsung berlabel
+      // BELUM TERKIRIM; toast sukses tidak menimpa peringatan storage.
+      const outboxTersimpan = simpanOutbox({
         key: "paket:" + newPkg.packageId,
         kind: "paket",
         olshopId: state.activeOlshopId,
@@ -4183,6 +4407,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           inputStatus: inputStatusStr
         }
       });
+      renderApp();
+      if (outboxTersimpan) {
+        showToast(navigator.onLine
+          ? `✓ Resi ${resi} dibuat! (${inputStatusStr})`
+          : `✓ Resi ${resi} tersimpan di HP — terkirim otomatis saat online, jangan input ulang.`, "#065F46");
+      }
       prosesOutbox(true);
     }
 
@@ -4196,6 +4426,25 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         showToast("⚠️ Semua kolom bertanda * wajib diisi!", "#991B1B");
         return;
       }
+      const hariIniDup = nowStamp().substring(0, 10);
+      const hargaDup = Number((state.inputDraft.hargaStr || "0").replace(/\./g, "")) || 0;
+      const dupPaket = cariDuplikatPaketHariIni(getMyShopPackages(), {
+        packageId: state.inputDraft.draftPackageId,
+        customerPhone: state.inputDraft.customerPhone,
+        address: state.inputDraft.address,
+        hargaPaket: hargaDup
+      }, hariIniDup);
+      const kunciDupPaket = dupPaket
+        ? [normalizeIndoPhone(state.inputDraft.customerPhone),
+           state.inputDraft.address.trim().toLowerCase().replace(/\s+/g, " "),
+           hargaDup, hariIniDup].join("|")
+        : "";
+      if (dupPaket && duplikatPaketTerkonfirmasi !== kunciDupPaket) {
+        duplikatPaketTerkonfirmasi = kunciDupPaket;
+        showToast("⚠️ Mirip paket " + dupPaket.packageId + " hari ini (no HP, alamat & harga sama persis). Bila memang paket berbeda, ketuk tombol simpan sekali lagi.", "#92400E");
+        return;
+      }
+      duplikatPaketTerkonfirmasi = "";
       submitPaketSedangProses = true;
       ensureDraftPackageMeta();
       state.inputDraft.draftInputTime = nowStamp(); // tanggal = waktu submit, bukan waktu buka draft/foto lama
@@ -4243,11 +4492,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       lastSyncedDbSignature = computeDbSignature(db);
 
       state.pickupDraft.estimasi = "";
-      renderApp();
-      showToast(navigator.onLine
-        ? "✓ Permintaan jemput dibuat, mengirim ke server..."
-        : "✓ Permintaan jemput tersimpan di HP — terkirim otomatis saat online.", "#065F46");
-      simpanOutbox({
+      const outboxJemputTersimpan = simpanOutbox({
         key: "jemput:" + newJpt.idTugas + "|" + newJpt.olshopName.toLowerCase(),
         kind: "jemput",
         olshopId: state.activeOlshopId,
@@ -4264,6 +4509,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           olshopId: state.activeOlshopId
         }
       });
+      renderApp();
+      if (outboxJemputTersimpan) {
+        showToast(navigator.onLine
+          ? "✓ Permintaan jemput dibuat, mengirim ke server..."
+          : "✓ Permintaan jemput tersimpan di HP — terkirim otomatis saat online.", "#065F46");
+      }
       prosesOutbox(true);
     }
 
@@ -4273,6 +4524,20 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         showToast("⚠️ Lengkapi lokasi olshop, estimasi paket & no HP!", "#991B1B");
         return;
       }
+      const hariIniDupJemput = nowStamp().substring(0, 10);
+      const dupJemput = cariDuplikatJemputHariIni(db.jemputans || [], {
+        estimasiPaket: state.pickupDraft.estimasi,
+        olshopName: state.activeShop
+      }, hariIniDupJemput);
+      const kunciDupJemput = dupJemput
+        ? [state.pickupDraft.estimasi.trim().toLowerCase().replace(/\s+/g, " "), hariIniDupJemput].join("|")
+        : "";
+      if (dupJemput && duplikatJemputTerkonfirmasi !== kunciDupJemput) {
+        duplikatJemputTerkonfirmasi = kunciDupJemput;
+        showToast("⚠️ Permintaan jemput estimasi sama hari ini masih menunggu. Bila memang jemputan tambahan, ketuk MINTA JEMPUT sekali lagi.", "#92400E");
+        return;
+      }
+      duplikatJemputTerkonfirmasi = "";
       submitJemputSedangProses = true;
 
       if (state.pickupDraft.koordinatGps && String(state.pickupDraft.koordinatGps).trim()) {
@@ -5350,6 +5615,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const confirmedKeys = loadConfirmedSyncKeys();
       const preservedSyncKeys = new Set();
       const nowMs = Date.now();
+      const outboxKeysSync = kunciOutboxBelumTerkirim();
+      let serverPaketKeysSync = null;
+      let serverJemputKeysSync = null;
 
       if (Array.isArray(data.olshop) && (data.olshop.length || tersaring)) db.olshops = data.olshop;
       if (Array.isArray(data.kurir) && data.kurir.length) db.kurirs = data.kurir;
@@ -5371,8 +5639,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         });
         const replaced = buildReplacedList(
           data.packages, db.packages || [], packageSyncKey,
-          confirmedKeys, nowMs, LOCAL_PACKAGE_GRACE_MS
+          confirmedKeys, nowMs, LOCAL_PACKAGE_GRACE_MS, outboxKeysSync
         );
+        serverPaketKeysSync = new Set(replaced.serverKeys);
         (replaced.preservedKeys || []).forEach(k => preservedSyncKeys.add(k));
         replaced.serverKeys.forEach(k => confirmedKeys.add(k));
         const serverKeySet = new Set(replaced.serverKeys);
@@ -5403,23 +5672,36 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (Array.isArray(data.jemputan) && !serverJemputanKosong) {
         const replacedJpt = buildReplacedList(
           data.jemputan, db.jemputans || [], pickupSyncKey,
-          confirmedKeys, nowMs, LOCAL_PICKUP_GRACE_MS
+          confirmedKeys, nowMs, LOCAL_PICKUP_GRACE_MS, outboxKeysSync
         );
+        serverJemputKeysSync = new Set(replacedJpt.serverKeys);
         (replacedJpt.preservedKeys || []).forEach(k => preservedSyncKeys.add(k));
         replacedJpt.serverKeys.forEach(k => confirmedKeys.add(k));
         db.jemputans = replacedJpt.list;
       }
 
-      if (confirmedKeys.size > 8000) {
-        const fresh = new Set();
-        // Item grace yang belum terkonfirmasi TIDAK boleh ikut jadi
-        // "terkonfirmasi" saat prune, atau sync berikutnya membuangnya.
-        (db.packages || []).forEach(pkg => { const k = packageSyncKey(pkg); if (k && !preservedSyncKeys.has(k)) fresh.add(k); });
-        (db.jemputans || []).forEach(jpt => { const k = pickupSyncKey(jpt); if (k && !preservedSyncKeys.has(k)) fresh.add(k); });
-        saveConfirmedSyncKeys(fresh);
-      } else {
-        saveConfirmedSyncKeys(confirmedKeys);
+      // Cache hantu dibersihkan tiap sync sukses:
+      // 1) outbox yang sudah ada di server dibuang (anti kirim-ulang),
+      // 2) baris outbox yang hilang dari cache dipulihkan berlabel,
+      // 3) foto paket yang sudah tidak ada di server dibuang,
+      // 4) confirmed dipangkas ke isi server saat ini (item grace yang
+      //    belum terkonfirmasi tidak ikut jadi "terkonfirmasi").
+      const outboxTerbuangSync = bersihkanOutboxTerkonfirmasi(serverPaketKeysSync, serverJemputKeysSync);
+      const barisDipulihkanSync = pulihkanBarisOutbox();
+      if (serverPaketKeysSync) {
+        bersihkanFotoHantuPortal((db.packages || []).map(p => p.packageId));
       }
+      if (serverPaketKeysSync) {
+        Array.from(confirmedKeys).forEach(k => { if (k.startsWith("P:")) confirmedKeys.delete(k); });
+        serverPaketKeysSync.forEach(k => confirmedKeys.add(k));
+      }
+      if (serverJemputKeysSync) {
+        Array.from(confirmedKeys).forEach(k => { if (k.startsWith("J:")) confirmedKeys.delete(k); });
+        serverJemputKeysSync.forEach(k => confirmedKeys.add(k));
+      }
+      preservedSyncKeys.forEach(k => confirmedKeys.delete(k));
+      saveConfirmedSyncKeys(confirmedKeys);
+      try { updateOutboxIndicator(); } catch (e) {}
 
       if (state.isLoggedIn && state.activeOlshopId) {
         const saya = (db.olshops || []).find(ol =>
@@ -5435,7 +5717,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
       const newSignature = computeDbSignature(db);
       lastSyncedDbSignature = newSignature;
-      return newSignature !== oldSignature;
+      // Label belum-terkirim berubah (outbox terbuang/baris pulih) wajib
+      // render ulang walau isi db sama.
+      return newSignature !== oldSignature || outboxTerbuangSync > 0 || barisDipulihkanSync > 0;
     }
 
     function finishSyncSuccess(hasChanged, silent) {
