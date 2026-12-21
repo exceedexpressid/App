@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v26-20261220">
+  <meta name="portal-versi" content="v27-20261221">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -669,7 +669,8 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
     .safe-bottom { padding-bottom: max(0.65rem, env(safe-area-inset-bottom)); }
     .safe-float-top { top: max(0.75rem, env(safe-area-inset-top)); }
     .modal-max-h { max-height: 88dvh; max-height: 88vh; }
-    .photo-max-h { max-height: 62dvh; max-height: 62vh; }
+    .photo-max-h { max-height: 82dvh; max-height: 82vh; }
+    #modalPhotoImg{cursor:zoom-in;margin:auto} #modalPhotoImg.rv-zoom{max-width:none!important;max-height:none!important;width:250%;margin:0;cursor:zoom-out}
   </style>
 
 <style id="tema-preview-persis-20261214">
@@ -1016,7 +1017,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         </button>
       </div>
       <div class="p-2 flex-1 overflow-auto flex items-center justify-center bg-black/80">
-        <img id="modalPhotoImg" src="" alt="Pratinjau Gambar" class="max-w-full photo-max-h object-contain rounded-xl" />
+        <img id="modalPhotoImg" src="" alt="Pratinjau Gambar" class="max-w-full photo-max-h object-contain rounded-xl" onclick="this.classList.toggle('rv-zoom')" title="Ketuk untuk memperbesar foto" />
       </div>
       <div id="modalPhotoIosHint" class="hidden px-3.5 py-2 bg-sky-950/60 border-t border-sky-500/30 text-[10px] font-semibold text-sky-200 text-center">
         💡 Di iPhone/iPad: Tekan dan tahan gambar di atas lalu pilih <b>"Simpan ke Foto"</b>.
@@ -3145,6 +3146,20 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       openPhotoModal(src, d.draftPackageId || "Pratinjau Foto", d.customerName || state.activeShop || "-", "");
     }
 
+    /* v27: thumbnail path persis 404 -> coba path sintetis tanpa jam
+       sekali, baru sembunyikan. */
+    function cobaFotoSintetis(el) {
+      try {
+        if (!el || el.dataset.cobaSintetis) { if (el) el.remove(); return; }
+        el.dataset.cobaSintetis = "1";
+        const shop = String(el.dataset.olshop || "Olshop").replace(/[^a-zA-Z0-9]/g, "") || "Olshop";
+        el.src = "https://www.appsheet.com/template/gettablefileurl?appName=" + APPSHEET_APP_ID +
+          "&tableName=InputPaket&fileName=" +
+          encodeURIComponent("InputPaket_Images/" + el.dataset.resi + ".Foto Bukti." + shop + ".jpg");
+      } catch (e) { if (el) el.remove(); }
+    }
+    window.cobaFotoSintetis = cobaFotoSintetis;
+
     function openPackagePhotoById(pkgId) {
       const cleanId = String(pkgId || "").trim();
       const pkg = (db.packages || []).find(p => String(p.packageId || "").trim() === cleanId);
@@ -3182,13 +3197,30 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           olshopName: effShop || "Mitra Olshop"
         });
 
+        /* v27: kandidat berurutan. Path persis bisa 404 (file tidak
+           sampai server); coba path sintetis tanpa jam sebelum
+           menyerah ke kartu data. */
+        const kandidatFoto = [];
+        const tambahKandidat = (u) => { if (u && !kandidatFoto.includes(u)) kandidatFoto.push(u); };
+        tambahKandidat(currentTargetUrl);
+        if (targetPkg && targetPkg.fotoBukti)
+          tambahKandidat(resolvePackagePhotoUrl(targetPkg.fotoBukti, effId, effCust, effShop));
+        const shopAlnumV27 = String(effShop || "Olshop").replace(/[^a-zA-Z0-9]/g, "") || "Olshop";
+        tambahKandidat("https://www.appsheet.com/template/gettablefileurl?appName=" + APPSHEET_APP_ID +
+          "&tableName=InputPaket&fileName=" +
+          encodeURIComponent("InputPaket_Images/" + effId + ".Foto Bukti." + shopAlnumV27 + ".jpg"));
+        let idxKandidat = 0;
+        img.classList.remove("rv-zoom");
         img.onerror = function() {
+          idxKandidat++;
+          if (idxKandidat < kandidatFoto.length) { img.src = kandidatFoto[idxKandidat]; return; }
           img.onerror = null;
           img.src = fallbackUrl;
           currentModalPreviewData = { url: fallbackUrl, fileName: downloadFileName || `${effId}.png` };
+          const subEl = document.getElementById("modalPhotoSub");
+          if (subEl) subEl.textContent = "⚠️ Foto asli tidak ada di server (file belum terunggah dari HP penginput) — ini kartu data, bukan foto paket. Penerima: " + (effCust || "-");
         };
-
-        const finalSrc = currentTargetUrl || fallbackUrl;
+        const finalSrc = kandidatFoto[0] || fallbackUrl;
         img.src = finalSrc;
         currentModalPreviewData = { url: finalSrc, fileName: downloadFileName || `${effId}.png` };
 
@@ -3790,7 +3822,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           <img class=ikon-ai data-ikon=jemput alt=> Kurir ${esc(kurirNama)}${kurirArea ? ` (${esc(kurirArea)})` : ""}${kurirHp ? ` • <img class=ikon-ai data-ikon=telepon alt=> ${esc(kurirHp)}` : ""}<br>
           ${bawah}</div>
         </div>
-        <button type="button" class="foto-paket" onclick="openPackagePhotoById('${esc(pkg.packageId)}')" aria-label="Foto paket ${esc(pkg.packageId)}, ketuk untuk memperbesar">${hasPhoto ? `<img src="${esc(fotoUrl)}" alt="Foto Paket" loading="eager" decoding="async" onerror="this.remove()"><span class="flabel">FOTO PAKET<br>${esc(pkg.packageId)}</span>` : `<img class=ikon-ai data-ikon=input alt=><small>FOTO PAKET<br>${esc(pkg.packageId)}</small>`}</button>
+        <button type="button" class="foto-paket" onclick="openPackagePhotoById('${esc(pkg.packageId)}')" aria-label="Foto paket ${esc(pkg.packageId)}, ketuk untuk memperbesar">${hasPhoto ? `<img src="${esc(fotoUrl)}" alt="Foto Paket" loading="eager" decoding="async" data-resi="${esc(pkg.packageId)}" data-olshop="${esc(pkg.olshopName || pkg.namaOlshop || "")}" onerror="cobaFotoSintetis(this)"><span class="flabel">FOTO PAKET<br>${esc(pkg.packageId)}</span>` : `<img class=ikon-ai data-ikon=input alt=><small>FOTO PAKET<br>${esc(pkg.packageId)}</small>`}</button>
         </div>
         <div class="aksi">
           <button type="button" onclick="openPackagePhotoById('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=foto alt=> Foto</button>
@@ -4330,7 +4362,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         keterangan: "",
         kurirId: kr.id,
         kurirNama: kr.nama,
-        fotoBukti: finalFotoBase64 || d.fotoBase64 || "",
+        fotoBukti: (function () {
+          let f = String(finalFotoBase64 || d.fotoBase64 || d.rawPhotoBase64 || "").trim();
+          if (f && !f.startsWith("data:image") && /^[A-Za-z0-9+/=\s]+$/.test(f.slice(0, 200)))
+            f = "data:image/jpeg;base64," + f.replace(/\s/g, "");
+          return f;
+        })(),
         titikLokasi: "",
         tanggalMulai: stamp,
         tanggalSelesai: "",
