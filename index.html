@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v27-20261221">
+  <meta name="portal-versi" content="v27b-20261221">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -925,7 +925,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       <div class="toprow">
         <div class="topkiri">
           <b id="headerShopTitle">Mitra Olshop</b>
-          <span class="topstatus"><span id="headerShopIdBadge">OLS</span><span id="syncDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" style="display:inline-block"></span><span id="syncStatusText">Online - Live Real-Time</span><span id="outboxBadge" class="hidden" style="margin-left:6px;padding:1px 7px;border-radius:999px;background:rgba(245,158,11,.18);color:#FBBF24;border:1px solid rgba(245,158,11,.5);font-size:10px;font-weight:900;white-space:nowrap"></span></span>
+          <span class="topstatus"><span id="headerShopIdBadge">OLS</span><span id="syncDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" style="display:inline-block"></span><span id="syncStatusText">Online - Sinkron Otomatis</span><span id="outboxBadge" class="hidden" style="margin-left:6px;padding:1px 7px;border-radius:999px;background:rgba(245,158,11,.18);color:#FBBF24;border:1px solid rgba(245,158,11,.5);font-size:10px;font-weight:900;white-space:nowrap"></span></span>
         </div>
         <div class="hbtns">
           <button id="headerInstallAppBtn" type="button" onclick="handleBrowserInstallClick()" title="Pasang ke Layar Utama" class="hbtn"><span><img class=ikon-ai data-ikon=download alt=></span></button>
@@ -1237,7 +1237,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         saveSharedDb();
       } catch (e) {}
       firstDownloadDone = false;
-      lightweightVersionMode = null;
+      lightweightVersionMode = false; // v27b anti-antre
+      lastVersionProbeAt = Date.now();
       lastServerVersion = null;
       saveSession();
       renderApp(true);
@@ -1287,9 +1288,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     const CONFIRMED_IDS_STORAGE_KEY = "exceed_server_confirmed_ids_v1";
     const OUTBOX_STORAGE_KEY = "exceed_portal_outbox_v1";
     const SYNC_TICK_MS = 1000;
-    const FULL_SYNC_INTERVAL_MS = 10000;
-    const SYNC_BACKOFF_MAX_MS = 60000;
-    const VERSION_PROBE_RETRY_MS = 600000;
+    const FULL_SYNC_INTERVAL_MS = 120000; // v27b anti-antre: sync penuh 1,75MB tiap 10dtk/tab membuat login antre 7-8dtk; manual/aksi tetap seketika
+    const SYNC_BACKOFF_MAX_MS = 300000; // v27b: gagal sync jangan cepat-cepat menembak lagi
+    const VERSION_PROBE_RETRY_MS = 86400000; // v27b: server mengabaikan getVersion & membalas data penuh; probe = download 1,75MB sia-sia + sync kedua
     const LOCAL_PACKAGE_GRACE_MS = 86400000 /* 24 jam: paket input belum terkonfirmasi server tidak hilang karena sync (audit 19/12 malam) */;
     const LOCAL_PICKUP_GRACE_MS = 86400000;
     const REALTIME_SYNC_INTERVAL_MS = FULL_SYNC_INTERVAL_MS;
@@ -1301,11 +1302,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     let nextSyncDueAt = 0;
     let syncBackoffMs = FULL_SYNC_INTERVAL_MS;
     let firstDownloadDone = false;
-    let lightweightVersionMode = null; // null=belum terbukti, true=server dukung, false=tidak
+    let lightweightVersionMode = false; // v27b: terbukti server TIDAK dukung versi ringan (getVersion dibalas data penuh)
     let lastServerVersion = null;
     let pendingServerVersion = null;
     let versionBaselinePending = false;
-    let lastVersionProbeAt = 0;
+    let lastVersionProbeAt = Date.now(); // v27b: jangan probe di awal sesi
     let pendingForceSync = false;
     let pendingManualSync = false;
 
@@ -3541,6 +3542,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       hapusTokenPortal(); // token lama tidak ikut request login
       let res = null;
       let jaringanGagal = false;
+      // v27b: coba maks 2x HANYA bila jaringan/timeout tanpa jawaban
+      // server (antre Apps Script). Jawaban server apa pun berhenti.
+      for (let _cobaLogin = 0; _cobaLogin < 2 && !res; _cobaLogin++) {
       try {
         // Satu request kanonik: server live mengkanonikkan HP olshop di
         // kedua sisi, jadi format ketik 081xx/628xx/8xx cukup dikirim
@@ -3549,10 +3553,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         const resLogin = await apiPortalPost({
           action: "loginToken", role: "olshop",
           id: inputIdRaw, password: kredensialLoginKanonik(state.loginPhoneDraft)
-        }, 60000);
+        }, 45000);
         res = resLogin || null;
         jaringanGagal = !res;
       } catch (e) { jaringanGagal = true; }
+      if (!res && _cobaLogin === 0) await new Promise(r => setTimeout(r, 1500));
+      }
       clearInterval(timerLogin);
       sembunyiLoadingLogin();
       loginSedangProses = false;
@@ -3603,7 +3609,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         saveSharedDb();
       } catch (e) {}
       firstDownloadDone = false;
-      lightweightVersionMode = null;
+      lightweightVersionMode = false; // v27b anti-antre
+      lastVersionProbeAt = Date.now();
       lastServerVersion = null;
       state.isLoggedIn = false;
       state.activeOlshopId = "";
@@ -4145,7 +4152,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         container.innerHTML = `
           <div class="pv">
             <h2>Halo, ${esc(state.activeShop)}</h2>
-            <div class="muted">${esc(state.activeOlshopId)} - ${navigator.onLine ? "Online - Live Real-Time" : "Offline • Mode Lokal"}</div>
+            <div class="muted">${esc(state.activeOlshopId)} - ${navigator.onLine ? "Online - Sinkron Otomatis" : "Offline • Mode Lokal"}</div>
             <div style="margin-top:14px">${summaryStripHtml}</div>
             <div class="formcard" style="margin-top:14px">
               <div class="muted" style="font-weight:900">ESTIMASI SETORAN BERSIH</div>
@@ -5475,7 +5482,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           : "w-2 h-2 rounded-full bg-amber-400 shrink-0";
       }
       if (txt) {
-        txt.textContent = subtitleText || (isOnline ? "Online - Live Real-Time" : "Offline • Mode Lokal");
+        txt.textContent = subtitleText || (isOnline ? "Online - Sinkron Otomatis" : "Offline • Mode Lokal");
       }
     }
 
@@ -5485,7 +5492,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function scheduleNextRealtimeSync(delayMs = FULL_SYNC_INTERVAL_MS) {
-      nextSyncDueAt = Date.now() + Math.max(0, delayMs);
+      // v27b: jitter 0-30 dtk khusus jadwal berkala agar banyak tab
+      // olshop tidak serempak mengunduh data penuh di detik yang sama.
+      const jitterMs = delayMs >= FULL_SYNC_INTERVAL_MS ? Math.floor(Math.random() * 30000) : 0;
+      nextSyncDueAt = Date.now() + Math.max(0, delayMs) + jitterMs;
       ensureSyncTick();
     }
 
@@ -5766,7 +5776,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       firstDownloadDone = true;
       sheetLoaded = true;
       syncBackoffMs = FULL_SYNC_INTERVAL_MS;
-      updateHeaderSyncBadge(true, "Online • Live Real-Time");
+      updateHeaderSyncBadge(true, "Online • Sinkron Otomatis");
       if (pendingServerVersion !== null) {
         lastServerVersion = pendingServerVersion;
         pendingServerVersion = null;
@@ -5868,7 +5878,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     });
 
     window.addEventListener("online", () => {
-      updateHeaderSyncBadge(true, "Online • Live Real-Time");
+      updateHeaderSyncBadge(true, "Online • Sinkron Otomatis");
       try { prosesOutbox(true); } catch (e) {}
       nextSyncDueAt = Math.min(nextSyncDueAt, Date.now());
       ensureSyncTick();

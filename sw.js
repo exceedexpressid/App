@@ -1,4 +1,4 @@
-const CACHE_NAME = 'exceed-olshop-web-v27';
+const CACHE_NAME = 'exceed-olshop-web-v27b';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
