@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v27b-20261221">
+  <meta name="portal-versi" content="v27c-20261221">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -491,9 +491,9 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
 #loadingLoginPortal{position:fixed;inset:0;z-index:10010;display:flex;align-items:center;justify-content:center;background:rgba(7,17,38,.72);backdrop-filter:blur(3px);padding:24px;box-sizing:border-box}
 #loadingLoginPortal .kotak{background:#fff;border-radius:22px;padding:28px 24px 24px;max-width:340px;width:100%;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.35);font-family:inherit}
 #loadingLoginPortal .jalan{position:relative;height:64px;margin:0 auto 10px;overflow:hidden}
-#loadingLoginPortal .motor{position:absolute;left:0;bottom:14px;font-size:44px;line-height:1;animation:motorJalan 1.6s ease-in-out infinite alternate}
+#loadingLoginPortal .motor{position:absolute;left:0;bottom:14px;font-size:44px;line-height:1;animation:motorJalan 1.5s linear infinite}
 #loadingLoginPortal .garis{position:absolute;left:0;right:0;bottom:8px;height:4px;border-radius:99px;background:repeating-linear-gradient(90deg,#f97316 0 18px,transparent 18px 34px);animation:garisJalan .55s linear infinite}
-@keyframes motorJalan{from{transform:translateX(0) translateY(0)}50%{transform:translateX(120px) translateY(-4px)}to{transform:translateX(240px) translateY(0)}}
+@keyframes motorJalan{0%{transform:translateX(-56px) translateY(0) scaleX(-1);opacity:0}12%{opacity:1}50%{transform:translateX(118px) translateY(-4px) scaleX(-1);opacity:1}88%{opacity:1}100%{transform:translateX(292px) translateY(0) scaleX(-1);opacity:0}}
 @keyframes garisJalan{from{background-position:0 0}to{background-position:-34px 0}}
 #loadingLoginPortal .putar{width:46px;height:46px;margin:2px auto 12px;border-radius:50%;border:5px solid #fed7aa;border-top-color:#ea580c;animation:putarLogin .8s linear infinite}
 @keyframes putarLogin{to{transform:rotate(360deg)}}
@@ -505,6 +505,8 @@ img,svg,video,canvas{display:block;vertical-align:middle;max-width:100%;height:a
 #loadingLoginPortal .detik{font-weight:800;color:#ea580c}
 @media (prefers-reduced-motion:reduce){#loadingLoginPortal .motor,#loadingLoginPortal .garis,#loadingLoginPortal .putar,#loadingLoginPortal .bar i{animation-duration:2.4s}}
 </style>
+  <link rel="preconnect" href="https://script.google.com" crossorigin>
+  <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
   <style>
     * {
@@ -3454,6 +3456,16 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     let syncAwalRetry = 0;
     function tampilLoadingSyncPortal() {
       if (document.getElementById("loadingLoginPortal")) return;
+      // v27c cache-first: paket cache toko ini sudah ada = dashboard
+      // tampil langsung, sync jalan di belakang tanpa overlay.
+      try {
+        const _idSaya = String(state.activeOlshopId || "").trim().toLowerCase();
+        const _namaSaya = String(state.activeShop || "").trim().toLowerCase();
+        const _adaCache = (db.packages || []).some(p =>
+          String(p.olshopId || "").trim().toLowerCase() === _idSaya ||
+          String(p.olshopName || p.namaOlshop || "").trim().toLowerCase() === _namaSaya);
+        if (_adaCache) return;
+      } catch (e) {}
       const o = document.createElement("div");
       o.id = "loadingLoginPortal";
       o.setAttribute("role", "status");
@@ -3553,11 +3565,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         const resLogin = await apiPortalPost({
           action: "loginToken", role: "olshop",
           id: inputIdRaw, password: kredensialLoginKanonik(state.loginPhoneDraft)
-        }, 45000);
+        }, 25000);
         res = resLogin || null;
         jaringanGagal = !res;
       } catch (e) { jaringanGagal = true; }
-      if (!res && _cobaLogin === 0) await new Promise(r => setTimeout(r, 1500));
+      if (!res && _cobaLogin === 0) await new Promise(r => setTimeout(r, 600));
       }
       clearInterval(timerLogin);
       sembunyiLoadingLogin();
