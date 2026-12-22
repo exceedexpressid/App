@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v37-20261222">
+  <meta name="portal-versi" content="v38-20261223">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -1236,7 +1236,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       // tidak boleh tertinggal untuk akun berikutnya di HP yang sama.
       // Foto outbox dipertahankan di dalam bersihkanCachePrivatPortal.
       try { bersihkanCachePrivatPortal(); } catch (e) {}
-      state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "", keterangan: "", fotoBase64: "" };
+      state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "CASH", keterangan: "", fotoBase64: "" };
       state.pickupDraft = { lokasi: "", estimasi: "", hp: "", koordinatGps: "", kloter: 1 };
       state.searchQuery = ""; state.startDate = ""; state.endDate = "";
       state.statusFilter = "ALL"; state.trackPage = 1; state.activeTab = "olshop_home";
@@ -1703,7 +1703,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         hargaStr: "0",
         volStr: "0",
         status: "SIAP ANTAR",
-        metodeBayar: "",
+        metodeBayar: "CASH",
         keterangan: "",
         fotoBase64: ""
       },
@@ -2542,9 +2542,15 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function getVisibleZonas() {
-      const seenHarga = new Set();
+      /* v38: dedup per ID zona, bukan per harga — dua zona sama harga
+         beda id/nama (mis. dua wilayah Rp13.000) wajib sama-sama bisa
+         dipilih; dedup harga lama membuat zona kedua tidak terjangkau
+         dan ongkirKode yang terkirim bisa salah wilayah. */
+      const seenId = new Set();
       const list = [];
       (db.zonas || []).forEach(z => {
+        const zidTampil = String(z.id || "").trim().toUpperCase();
+        if (!zidTampil || seenId.has(zidTampil)) return;
         const h = (uangAngka(z.harga) || 0) || 0;
         // v34: TRF008 ongkir Rp0 WAJIB tampil bisa dipilih,
         // jangan disaring harga>0 (lock submit dari dropdown).
@@ -2553,8 +2559,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
            Rp0 lalu submit terkunci), FREE di keterangan wajib tampil. */
         const bebas = String(z.id || "").trim().toUpperCase() === "TRF008" ||
           !/\b(NON|NOT|NO|BUKAN|TIDAK)[\s-]*FREE\b/i.test([z.nama, z.alasan, z.keterangan].join(" ")) && /\bFREE\b/i.test([z.nama, z.alasan, z.keterangan].join(" "));
-        if ((h > 0 || bebas) && !seenHarga.has(h)) {
-          seenHarga.add(h);
+        if (h > 0 || bebas) {
+          seenId.add(zidTampil);
           list.push(z);
         }
       });
@@ -2964,8 +2970,16 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         if (callback) callback();
         return;
       }
+      /* v38: foto dihapus/diganti selagi watermark async jalan wajib
+         membatalkan hasil lama; dulu onload membangkitkan foto yang
+         sudah dihapus dan submit terkirim berfoto lama. */
+      const rawSaatMulai = state.inputDraft.rawPhotoBase64;
       const img = new Image();
       img.onload = function() {
+        if (state.inputDraft.rawPhotoBase64 !== rawSaatMulai) {
+          if (callback) callback("");
+          return;
+        }
         const updatedUrl = applyOlshopWatermarkToImage(img);
         state.inputDraft.fotoBase64 = updatedUrl;
         if (state.inputDraft.draftPackageId) {
@@ -2983,9 +2997,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         if (callback) callback(updatedUrl);
       };
       img.onerror = function() {
-        if (callback) callback(state.inputDraft.fotoBase64);
+        if (callback) callback(state.inputDraft.rawPhotoBase64 === rawSaatMulai
+          ? state.inputDraft.fotoBase64 : "");
       };
-      img.src = state.inputDraft.rawPhotoBase64;
+      img.src = rawSaatMulai;
     }
 
     function scheduleWatermarkRefresh() {
@@ -3115,9 +3130,31 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       reader.readAsDataURL(file);
     }
 
+    /* v38: hapus cache foto satu resi (memori+localStorage+IDB).
+       Tidak dipakai bila resi itu masih milik outbox belum terkirim:
+       foto antrean lama tidak boleh ikut terhapus. */
+    function hapusCacheFotoResi(idResi) {
+      const cleanId = String(idResi || "").trim();
+      if (!cleanId) return;
+      try {
+        if (muatOutbox().some(x => x.kind === "paket" && x.payload &&
+            String(x.payload.idPaket || "").trim() === cleanId)) return;
+      } catch (e) {}
+      try { delete memoryPhotoCache[cleanId]; } catch (e) {}
+      try { localStorage.removeItem("exceed_photo_" + cleanId); } catch (e) {}
+      try {
+        openPhotoIdb().then(idb => {
+          if (!idb) return;
+          try { idb.transaction(PHOTO_IDB_STORE, "readwrite").objectStore(PHOTO_IDB_STORE).delete(cleanId); }
+          catch (e) {}
+        });
+      } catch (e) {}
+    }
     function removeOlshopPhoto() {
+      const idDraftHapus = state.inputDraft.draftPackageId;
       state.inputDraft.fotoBase64 = "";
       state.inputDraft.rawPhotoBase64 = "";
+      hapusCacheFotoResi(idDraftHapus);
       renderApp();
       showToast("Foto paket dihapus — foto wajib diunggah dulu sebelum submit", "#B91C1C");
     }
@@ -3605,6 +3642,15 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         }
         return;
       }
+      /* v38: huruf di HP (paste "0812abc...") dipertahankan apa adanya
+         agar gerbang huruf hpPenerimaValid menolak jelas; dulu huruf
+         dibuang diam-diam dan nomor berubah jadi nomor lain yang valid. */
+      if (/[A-Za-z]/.test(el.value) && (field === "custPhone" || field === "pickupHp")) {
+        if (field === "custPhone") state.inputDraft.customerPhone = el.value;
+        else state.pickupDraft.hp = el.value;
+        scheduleLiveFormRefresh();
+        return;
+      }
       const raw = el.value.replace(/\D/g, "");
       if (el.value !== raw) {
         el.value = raw;
@@ -3618,9 +3664,17 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function handleRupiahInput(el, field) {
-      const digits = el.value.replace(/\D/g, "");
+      /* v38: paste "65.000,00" = Rp65.000 (desimal ,00 dibuang, bukan
+         jadi 6.500.000) dan "-5000" dipertahankan negatif agar gerbang
+         menolak, bukan diam-diam jadi +5.000 sah. */
+      let mentahRupiah = String(el.value || "").trim();
+      const negatifRupiah = mentahRupiah.startsWith("-");
+      mentahRupiah = mentahRupiah.replace(/^-/, "").replace(/^rp\.?\s*/i, "");
+      if (/\,\d{1,2}$/.test(mentahRupiah)) mentahRupiah = mentahRupiah.replace(/\,\d{1,2}$/, "");
+      const digits = mentahRupiah.replace(/\D/g, "");
       const num = Number(digits) || 0;
-      const formatted = num === 0 ? "0" : num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+      const formatted = (negatifRupiah ? "-" : "") +
+        (num === 0 ? "0" : num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, "."));
       if (el.value !== formatted) {
         el.value = formatted;
       }
@@ -3835,6 +3889,22 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const m = String((p && p.metodeBayar) || "").trim().toUpperCase().replace(/\s+/g, " ");
       return metodeBayarKelas(p) === "asing" ? "⚠️ " + m : m;
     }
+    /* v38 Metode Bayar form Input Paket: hanya tiga pilihan sah.
+       Default CASH = aman untuk kantor (uang dianggap dipegang kurir,
+       wajib setoran tidak berkurang diam-diam); TF OLSHOP/TF KANTOR
+       wajib dipilih eksplisit. Nilai asing/kosong dari draft lama
+       dinormalisasi ke CASH, tidak pernah terkirim apa adanya. */
+    const METODE_BAYAR_INPUT = ["CASH", "TF OLSHOP", "TF KANTOR"];
+    function normalisasiMetodeBayarInput(v) {
+      const m = String(v || "").trim().toUpperCase().replace(/\s+/g, " ");
+      if (m === "TF" || m === "TRANSFER OLSHOP") return "TF OLSHOP";
+      if (m === "TF KURIR" || m === "TRANSFER KANTOR") return "TF KANTOR";
+      return METODE_BAYAR_INPUT.includes(m) ? m : "CASH";
+    }
+    function pilihMetodeBayarInput(m) {
+      state.inputDraft.metodeBayar = normalisasiMetodeBayarInput(m);
+      renderApp();
+    }
     /* Foto: magic bytes JPEG/PNG/WebP + ekor file utuh. "AAAA",
        data:image/jpeg;base64,CACHE, URL, dan base64 rusak ditolak.
        Raw base64/base64url dinormalisasi, mime mengikuti magic. */
@@ -3912,16 +3982,42 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (!hpPenerimaValid(d.customerPhone)) kurang.push(alasanHpPenerima(d.customerPhone));
       if (!String(d.address || "").trim()) kurang.push("Alamat");
       if (!String(d.areaName || "").trim()) kurang.push("Area pengantaran");
+      /* v38: area/zona stale (dicabut sync sesudah dipilih) mengunci
+         tombol sejak awal, bukan tombol hidup lalu ditolak finalize /
+         kode zona mati terkirim ke server. */
+      else if (!getValidCourierAreas().some(k => String(k.area).trim() === String(d.areaName).trim()))
+        kurang.push("Area pengantaran tidak ada kurirnya (pilih ulang)");
       if (!String(d.zonaId || "").trim()) kurang.push("Zona tarif");
+      else if (!getVisibleZonas().some(z => String(z.id || "").trim().toUpperCase() ===
+                 String(d.zonaId).trim().toUpperCase()))
+        kurang.push("Zona tarif tidak dikenal (pilih ulang)");
       if (!String(d.ongkirDasarStr || "").trim()) kurang.push("Ongkir dasar");
       else if (!uangInputValid(d.ongkirDasarStr, false)) kurang.push("Ongkir dasar tidak valid (negatif/non-numerik ditolak)");
       else if ((uangAngka(d.ongkirDasarStr) || 0) < 0 ||
                ((uangAngka(d.ongkirDasarStr) || 0) === 0 && !ongkirNolSahInput(d)))
         kurang.push("Ongkir dasar (Rp0 hanya TRF008/FREE ONGKIR)");
+      else {
+        /* v38: ongkir wajib sama harga zona terpilih (harga zona bisa
+           berubah di sync sesudah dipilih; kode+nominal tidak boleh
+           bertentangan) dan uang raksasa >15 digit ditolak agar
+           presisi Number tidak merusak nominal diam-diam. */
+        const _zonaPilih = getVisibleZonas().find(z => String(z.id || "").trim().toUpperCase() ===
+          String(d.zonaId || "").trim().toUpperCase());
+        const _hargaZona = _zonaPilih ? uangAngka(_zonaPilih.harga) : null;
+        if (_hargaZona !== null && (uangAngka(d.ongkirDasarStr) || 0) !== _hargaZona)
+          kurang.push("Ongkir dasar tidak sama zona (pilih ulang zona)");
+        if ((uangAngka(d.ongkirDasarStr) || 0) > 999999999999999)
+          kurang.push("Ongkir dasar terlalu besar");
+      }
       if (!String(d.hargaStr || "").trim()) kurang.push("Harga barang");
       else if (!uangInputValid(d.hargaStr, false)) kurang.push("Harga barang tidak valid (negatif/non-numerik ditolak)");
+      else if ((uangAngka(d.hargaStr) || 0) > 999999999999999)
+        kurang.push("Harga barang terlalu besar");
       if (String(d.volStr || "").trim() && !uangInputValid(d.volStr, false))
         kurang.push("Ongkir volume tidak valid (negatif/non-numerik ditolak)");
+      else if ((uangAngka(d.volStr) || 0) > 999999999999999)
+        kurang.push("Ongkir volume terlalu besar");
+      d.metodeBayar = normalisasiMetodeBayarInput(d.metodeBayar);
       if (!hasOlshopDraftPhoto()) kurang.push("Foto paket");
       return kurang;
     }
@@ -4162,7 +4258,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       sesiEpochPortal++; // v35 respons sync sebelum logout basi
       hapusTokenPortal();
       bersihkanCachePrivatPortal();
-      state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "", keterangan: "", fotoBase64: "" };
+      state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "CASH", keterangan: "", fotoBase64: "" };
       state.pickupDraft = { lokasi: "", estimasi: "", hp: "", koordinatGps: "", kloter: 1 };
       state.searchQuery = ""; state.startDate = ""; state.endDate = "";
       state.statusFilter = "ALL"; state.trackPage = 1; state.activeTab = "olshop_home";
@@ -4398,6 +4494,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           <div class="meta"><b>${esc(pkg.customerName)}</b> (${esc(pkg.areaAntar || "-")})<br>
           <img class=ikon-ai data-ikon=telepon alt=> ${esc(formatDisplayIndoPhone(pkg.customerPhone))} • <img class=ikon-ai data-ikon=lacak alt=> ${esc(pkg.address)}<br>
           <img class=ikon-ai data-ikon=jemput alt=> Kurir ${esc(kurirNama)}${kurirArea ? ` (${esc(kurirArea)})` : ""}${kurirHp ? ` • <img class=ikon-ai data-ikon=telepon alt=> ${esc(kurirHp)}` : ""}<br>
+          <b>${rupiah(totalTagihanPaket(pkg))}</b>${metodeClean ? ` • <b>${esc(metodeBayarLabel(pkg))}</b>` : ""}<br>
           ${bawah}</div>
         </div>
         <button type="button" class="foto-paket" onclick="openPackagePhotoById('${esc(pkg.packageId)}')" aria-label="Foto paket ${esc(pkg.packageId)}, ketuk untuk memperbesar">${hasPhoto ? `<img src="${esc(fotoUrl)}" alt="Foto Paket" loading="eager" decoding="async" data-resi="${esc(pkg.packageId)}" data-olshop="${esc(pkg.olshopName || pkg.namaOlshop || "")}" onerror="cobaFotoSintetis(this)"><span class="flabel">FOTO PAKET<br>${esc(pkg.packageId)}</span>` : `<img class=ikon-ai data-ikon=input alt=><small>FOTO PAKET<br>${esc(pkg.packageId)}</small>`}</button>
@@ -4784,13 +4881,21 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
               <label>Zona Tarif* (Otomatis Isi Ongkir Dasar)</label>
               <select onchange="handleZonaSelect(this.value)" required>
                 <option value="">-- Pilih Zona Tarif --</option>
-                ${visibleZonas.map(z => `<option value="${esc(z.id)}" ${(d.zonaId === z.id || (o > 0 && (uangAngka(z.harga) || 0) === o)) ? 'selected' : ''}>${rupiah(z.harga)}</option>`).join("")}
+                ${visibleZonas.map(z => `<option value="${esc(z.id)}" ${d.zonaId === z.id ? 'selected' : ''}>${rupiah(z.harga)}${z.nama ? " — " + esc(z.nama) : ""} (${esc(z.id)})</option>`).join("")}
               </select>
               <div class="cols3">
                 <div><label>Harga Brg*</label><input type="text" inputmode="numeric" value="${esc(d.hargaStr || '0')}" oninput="handleRupiahInput(this, 'hargaStr')" placeholder="0"></div>
                 <div><label>Ongkir Dasar*</label><input id="ongkirDasarInput" type="text" inputmode="numeric" value="${esc(d.ongkirDasarStr)}" readonly placeholder="Auto Zona"></div>
                 <div><label>Volume (Rp)</label><input type="text" inputmode="numeric" value="${esc(d.volStr || '0')}" oninput="handleRupiahInput(this, 'volStr')" placeholder="0"></div>
               </div>
+              <label>Metode Bayar*</label>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px" role="radiogroup" aria-label="Metode Bayar">
+                ${METODE_BAYAR_INPUT.map(mt => {
+                  const act = normalisasiMetodeBayarInput(d.metodeBayar) === mt;
+                  return `<button type="button" role="radio" aria-checked="${act}" onclick="pilihMetodeBayarInput('${mt}')" style="padding:11px 4px;border-radius:12px;font-size:12px;font-weight:900;cursor:pointer;border:2px solid ${act ? "#0284C7" : "#CBD5E1"};background:${act ? "#0284C7" : "#FFFFFF"};color:${act ? "#FFFFFF" : "#64748B"}">${act ? "✓ " : ""}${mt}</button>`;
+                }).join("")}
+              </div>
+              <div class="muted" style="margin-top:6px">Default CASH. Pilih TF OLSHOP bila pembeli transfer ke olshop, TF KANTOR bila transfer ke kantor.</div>
               <div class="calc">Harga Barang: <b id="calcHargaLbl">${rupiah(h)}</b><br>Ongkir Dasar (Auto Zona): <b id="calcDasarLbl">${rupiah(o)}</b><br>Ongkir Volume: <b id="calcVolLbl">${rupiah(v)}</b><br><span class="total">TOTAL TAGIHAN COD: <span id="calcTotalLbl">${rupiah(tot)}</span></span></div>
               <button id="btnSubmitOlshopPkg" type="button" class="btn" onclick="submitOlshopPackage()" ${canSub ? '' : 'disabled'}>
                 ${canSub ? `SUBMIT PAKET (${rupiah(tot)})` : 'BELUM BISA SUBMIT — KURANG: ' + daftarKurangInput().join(', ').toUpperCase()}
@@ -4926,6 +5031,13 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       }
     }
     function finalizeAndSubmitOlshopPackageInti(finalFotoBase64) {
+      /* v38: sesi tanpa ID/nama olshop tidak boleh "sukses lokal":
+         outbox tanpa ID ditahan permanen prosesOutbox (stranded).
+         Tolak jelas, draft utuh, login ulang. */
+      if (!String(state.activeOlshopId || "").trim() || !String(state.activeShop || "").trim()) {
+        showToast("⛔ Sesi olshop tidak lengkap (ID toko kosong) — paket tidak disimpan. Keluar lalu login ulang, isian form tetap utuh.", "#991B1B");
+        return;
+      }
       if (!namaPenerimaValid(state.inputDraft.customerName)) { tolakNamaPenerimaKosong(); return; }
       if (!hpPenerimaValid(state.inputDraft.customerPhone)) { tolakHpPenerima(state.inputDraft.customerPhone); return; }
       const fotoEfektifFinal = fotoGambarNormal(finalFotoBase64) ||
@@ -4968,7 +5080,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         tambahanOngkir: v,
         totalTagihan: tot,
         status: "SIAP ANTAR",
-        metodeBayar: "",
+        metodeBayar: normalisasiMetodeBayarInput(d.metodeBayar),
         keterangan: "",
         kurirId: kr.id,
         kurirNama: kr.nama,
@@ -4983,11 +5095,32 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       };
 
       /* v32: cek resi duplikat DULU; foto paket lama tidak tertimpa
-         oleh input resi ganda. */
-      if ((db.packages || []).some(p => packageSyncKey(p) === packageSyncKey(newPkg))) {
-        showToast("⚠️ Resi " + resi + " sudah ada — tidak diinput ulang.", "#92400E");
-        state.activeTab = "olshop_track";
+         oleh input resi ganda.
+         v38: tabrakan juga dicek ke outbox (simpanOutbox kunci sama
+         dulu menimpa antrean lama diam-diam) dan draft TIDAK macet:
+         resi draft diganti baru, isian utuh, tetap di Input Paket,
+         ketuk simpan lagi terkirim. Cache foto resi lama dibersihkan
+         (kecuali milik outbox lama) agar foto draft tidak menempel
+         ke paket pemilik resi itu. */
+      const _resiTabrakan = (db.packages || []).some(p => packageSyncKey(p) === packageSyncKey(newPkg)) ||
+        muatOutbox().some(x => x.kind === "paket" && x.payload &&
+          packageSyncKey({ packageId: x.payload.idPaket }) === packageSyncKey(newPkg));
+      if (_resiTabrakan) {
+        let resiBaru = "";
+        do {
+          resiBaru = "EXCD" + String(Date.now()).slice(-8) +
+            String(Math.floor(Math.random() * 90) + 10);
+        } while (resiBaru === resi ||
+          (db.packages || []).some(p => packageSyncKey(p) === "P:" + resiBaru) ||
+          muatOutbox().some(x => x.kind === "paket" && x.payload &&
+            packageSyncKey({ packageId: x.payload.idPaket }) === "P:" + resiBaru));
+        hapusCacheFotoResi(resi);
+        state.inputDraft.draftPackageId = resiBaru;
+        if (state.inputDraft.rawPhotoBase64) scheduleWatermarkRefresh();
+        state.activeTab = "olshop_input";
         renderApp();
+        showToast("⚠️ Resi " + resi + " sudah dipakai paket/antrean lain — resi draft diganti " +
+          resiBaru + ", isian tetap utuh. Ketuk simpan sekali lagi.", "#92400E");
         return;
       }
       /* v35: outbox DULU sebelum cache foto + db.packages. Cache foto
@@ -5049,7 +5182,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         hargaStr: "0",
         volStr: "0",
         status: "SIAP ANTAR",
-        metodeBayar: "",
+        metodeBayar: "CASH",
         keterangan: "",
         fotoBase64: ""
       };
