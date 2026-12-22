@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v34-20261222">
+  <meta name="portal-versi" content="v35-20261222">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -1121,6 +1121,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     let portalVersionTooOld = false;
     let loginSedangProses = false;
     let submitPaketSedangProses = false;
+    let finalizePaketSedangProses = false; // v35 kunci re-entrant finalize
+    let sesiEpochPortal = 0; // v35 naik tiap login/logout/paksa-login-ulang
     let submitJemputSedangProses = false;
     let outboxSedangProses = false;
     let sharedDbStorageError = false;
@@ -1228,6 +1230,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       } finally { if (timer) clearTimeout(timer); }
     }
     function paksaLoginUlang(pesan) {
+      sesiEpochPortal++; // v35 respons sync sesi lama tidak boleh diterapkan
       hapusTokenPortal();
       // Cache privat akun ini (foto, snapshot status, log GPS, confirmed)
       // tidak boleh tertinggal untuk akun berikutnya di HP yang sama.
@@ -1501,12 +1504,16 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     function hasPackagePhotoAvailable(pkg) {
       if (!pkg) return false;
       const raw = String(pkg.fotoBukti || "").trim();
-      if (raw.startsWith("data:image") || raw.startsWith("http")) return true;
+      /* audit v35: data:image rusak (AAAA/terpotong) bukan foto;
+         magic bytes sama seperti gerbang input. URL/path server
+         tetap dipercaya (tidak bisa dicek tanpa unduh). */
+      if (fotoGambarNormal(raw)) return true;
+      if (raw.startsWith("http")) return true;
       if (raw.includes("InputPaket_Images") || raw.includes("Foto Bukti") || raw.endsWith(".jpg") || raw.endsWith(".png")) return true;
       const pkgId = String(pkg.packageId || "").trim();
       if (!pkgId && !raw) return false;
       const shopName = pkg.olshopName || pkg.namaOlshop || (typeof state !== "undefined" && state.activeShop) || "";
-      if (getLocalPhotoCache(pkgId, pkg.customerName, shopName)) return true;
+      if (fotoGambarNormal(getLocalPhotoCache(pkgId, pkg.customerName, shopName))) return true;
       return false;
     }
 
@@ -1516,20 +1523,24 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const effShop = String(shopName || (typeof state !== "undefined" && state.activeShop) || "").trim();
       const effCust = String(custName || "").trim();
 
-      if (str.startsWith("data:image")) {
-        if (cleanId) saveLocalPhotoCache(cleanId, str, effCust, effShop);
-        return str;
+      /* audit v35: hanya data gambar utuh (magic+ekor) yang tampil
+         dan masuk cache; foto rusak jatuh ke cache sah/URL/fallback,
+         bukan disimpan meracuni cache foto resi itu. */
+      const normalStr = fotoGambarNormal(str);
+      if (normalStr) {
+        if (cleanId) saveLocalPhotoCache(cleanId, normalStr, effCust, effShop);
+        return normalStr;
       }
 
       if (cleanId) {
-        const cached = getLocalPhotoCache(cleanId, effCust, effShop);
-        if (cached && cached.startsWith("data:image")) return cached;
+        const cached = fotoGambarNormal(getLocalPhotoCache(cleanId, effCust, effShop));
+        if (cached) return cached;
       }
 
       const matchResi = str.match(/EXCD\d+/i);
       if (matchResi) {
-        const byMatch = getLocalPhotoCache(matchResi[0], effCust, effShop);
-        if (byMatch && byMatch.startsWith("data:image")) return byMatch;
+        const byMatch = fotoGambarNormal(getLocalPhotoCache(matchResi[0], effCust, effShop));
+        if (byMatch) return byMatch;
       }
 
       let driveFileId = "";
@@ -1978,11 +1989,19 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         el.classList.remove("hidden");
         return;
       }
-      /* v32: sama persis prosesOutbox — item tanpa olshopId hanya
-         milik saya bila nama olshop payload cocok, bukan semua login. */
-      const n = state.isLoggedIn ? muatOutbox().filter(x => outboxMilikSaya(x)).length : 0;
-      if (n > 0) {
-        el.textContent = "⏳ " + n + " belum terkirim";
+      /* v35: sama persis prosesOutbox — milik saya hanya ID persis.
+         Item tanpa ID sama sekali DITAHAN (tidak dikirim atas nama
+         siapa pun) tetapi penandanya tetap terlihat untuk calon
+         pemilik bernama sama, supaya tidak hilang diam-diam. */
+      const semuaOutbox = state.isLoggedIn ? muatOutbox() : [];
+      const n = semuaOutbox.filter(x => outboxMilikSaya(x)).length;
+      const ditahanTanpaId = semuaOutbox.filter(x => outboxDitahanTanpaId(x)).length;
+      if (n > 0 || ditahanTanpaId > 0) {
+        el.textContent = (n > 0 ? "⏳ " + n + " belum terkirim" : "") +
+          (ditahanTanpaId > 0
+            ? (n > 0 ? " • " : "⚠️ ") + ditahanTanpaId +
+              " ditahan tanpa ID olshop — hubungi CS Exceed Express, jangan input ulang"
+            : "");
         el.classList.remove("hidden");
       } else {
         el.classList.add("hidden");
@@ -2004,10 +2023,30 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (item.kind === "jemput") return pickupSyncKey({ idTugas: item.payload.idTugas, olshopName: item.payload.namaOlshop });
       return "";
     }
+    /* v35: kepemilikan outbox HANYA dari ID persis (item.olshopId,
+       atau payload.olshopId untuk item lama yang kolom atasnya
+       hilang — payload paket/jemput memang membawa ID sejak outbox
+       pertama v24). Nama toko TIDAK lagi jadi bukti milik: toko lain
+       bernama sama tidak boleh mengirim item ini memakai tokennya.
+       Tanpa ID di dua-duanya = ditahan (lihat outboxDitahanTanpaId). */
     function outboxMilikSaya(item) {
       if (!item) return false;
-      const id = String(item.olshopId || "").trim().toLowerCase();
-      if (id) return id === String(state.activeOlshopId || "").trim().toLowerCase();
+      const id = String(item.olshopId ||
+        (item.payload && item.payload.olshopId) || "").trim().toLowerCase();
+      if (!id) return false;
+      return id === String(state.activeOlshopId || "").trim().toLowerCase();
+    }
+    /* Penanda terlihat saja, BUKAN kepemilikan: item tanpa ID yang
+       nama tokonya cocok dengan login ini kemungkinan legacy sah
+       (mis. sesi lama activeOlshopId kosong) — ditahan permanen
+       tanpa jalan keluar tidak boleh diam-diam, jadi dihitung di
+       indikator + toast prosesOutbox agar user hubungi CS. Item ini
+       tetap tidak dikirim/dibersihkan/dipulihkan atas nama siapa pun. */
+    function outboxDitahanTanpaId(item) {
+      if (!item || !state.isLoggedIn) return false;
+      const id = String(item.olshopId ||
+        (item.payload && item.payload.olshopId) || "").trim();
+      if (id) return false;
       const nama = String((item.payload && (item.payload.namaOlshop || item.payload.olshopName)) || "").trim().toLowerCase().replace(/\s+/g, " ");
       return !!nama && nama === String(state.activeShop || "").trim().toLowerCase().replace(/\s+/g, " ");
     }
@@ -2235,9 +2274,15 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     async function prosesOutbox(beriToast) {
       if (outboxSedangProses || !navigator.onLine || !state.isLoggedIn) return;
       const semua = muatOutbox();
-      /* v32: item legacy tanpa olshopId TIDAK terkirim atas nama/
-         token olshop login lain; nama payload harus cocok. */
+      /* v35: item tanpa ID TIDAK terkirim atas nama/token login
+         mana pun (nama sama bukan bukti); penanda ditahan terlihat. */
       const milikSaya = semua.filter(x => outboxMilikSaya(x));
+      const ditahanTanpaId = semua.filter(x => outboxDitahanTanpaId(x));
+      if (ditahanTanpaId.length && beriToast) {
+        showToast("⚠️ " + ditahanTanpaId.length + " data lama DITAHAN belum terkirim (tanpa ID olshop, resi/tugas " +
+          ditahanTanpaId.map(x => String((x.payload && (x.payload.idPaket || x.payload.idTugas)) || x.key || "-")).join(", ") +
+          "). Data tidak dikirim dan tidak dihapus — jangan input ulang, hubungi CS Exceed Express.", "#991B1B");
+      }
       if (!milikSaya.length) return;
       // v28: token ada tapi kedaluwarsa -> jangan kirim apa pun (server
       // pasti menolak), outbox utuh, login ulang. Tanpa token = mode
@@ -2292,12 +2337,13 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
                diam-diam jadi h+v; total lama tidak sah = TAHAN. */
             const _ongkirDasarPl = String(_pl.ongkirDasar == null ? "" : _pl.ongkirDasar).trim();
             const _ongkirKodePl = String(_pl.ongkirKode || _ongkirDasarPl || _pl.ongkir || "").trim();
-            const _ongkirBebasPl = /TRF008|FREE/i.test(_ongkirKodePl) || /TRF008|FREE/i.test(_ongkirDasarPl);
+            /* v35 exact match: TRF0089/UNFREE/-5000 FREE bukan bebas ongkir. */
+            const _ongkirBebasPl = /^(TRF008|FREE)$/i.test(_ongkirKodePl) || /^(TRF008|FREE)$/i.test(_ongkirDasarPl);
             const _ongkirAngkaPl = ongkirPaketAngka(_pl);
             const _dasarAngkaPl = uangAngka(_ongkirDasarPl);
             const _ongkirDasarSahPl = !_ongkirDasarPl ||
               uangInputValid(_ongkirDasarPl, false) ||
-              /^TRF\d+$/i.test(_ongkirDasarPl) || /FREE/i.test(_ongkirDasarPl);
+              /^TRF\d+$/i.test(_ongkirDasarPl) || /^FREE$/i.test(_ongkirDasarPl);
             const _ongkirTerbacaPl = _ongkirAngkaPl > 0 || _ongkirBebasPl;
             const _totalLamaPl = uangAngka(_pl.totalTagihan);
             const _ongkirTidakTerbacaPl = _ongkirAngkaPl === 0 && !_ongkirBebasPl &&
@@ -2457,8 +2503,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         const h = (uangAngka(z.harga) || 0) || 0;
         // v34: TRF008 ongkir Rp0 WAJIB tampil bisa dipilih,
         // jangan disaring harga>0 (lock submit dari dropdown).
+        /* audit v35: selaras ongkirNolSahInput (\bFREE\b di
+           nama/alasan/keterangan) — FREEDOM bukan FREE (dulu tampil
+           Rp0 lalu submit terkunci), FREE di keterangan wajib tampil. */
         const bebas = String(z.id || "").trim().toUpperCase() === "TRF008" ||
-          /FREE/i.test(String(z.nama || "") + " " + String(z.alasan || ""));
+          !/\b(NON|NOT|NO|BUKAN|TIDAK)[\s-]*FREE\b/i.test([z.nama, z.alasan, z.keterangan].join(" ")) && /\bFREE\b/i.test([z.nama, z.alasan, z.keterangan].join(" "));
         if ((h > 0 || bebas) && !seenHarga.has(h)) {
           seenHarga.add(h);
           list.push(z);
@@ -3034,7 +3083,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     function normalizeIndoPhone(val) {
       let d = String(val || "").trim().replace(/\D/g, "");
       if (!d) return "";
-      if (d.startsWith("62")) d = d.slice(2);
+      if (d.startsWith("006208")) d = d.slice(5);
+      else if (d.startsWith("00628")) d = d.slice(4);
+      else if (d.startsWith("6208")) d = d.slice(3);
+      else if (d.startsWith("62")) d = d.slice(2);
       else if (d.startsWith("0")) d = d.slice(1);
       return d;
     }
@@ -3044,20 +3096,23 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (!s || s === "-") return "-";
       let d = s.replace(/\D/g, "");
       if (!d) return s;
+      if (d.startsWith("006208")) return "0" + d.slice(5);
+      if (d.startsWith("00628")) return "0" + d.slice(4);
+      if (d.startsWith("6208")) return "0" + d.slice(3);
       if (d.startsWith("62")) return "0" + d.slice(2);
       if (d.startsWith("8")) return "0" + d;
       if (d.startsWith("0")) return d;
       return "0" + d;
     }
 
-    function nomorWaValidJs(raw) { return /^628\d{8,11}$/.test(formatIndoWaPhone(raw)); }
+    function nomorWaValidJs(raw) { return !/[A-Za-z]/.test(String(raw==null?"":raw)) && /^628\d{8,}$/.test(formatIndoWaPhone(raw)); }
     function formatIndoWaPhone(val) {
-      let s = String(val || "").trim();
+      let s = String(val || "").trim(); if (/[A-Za-z]/.test(s)) return "";
       if (!s || s === "-") return "";
       let d = s.replace(/\D/g, "");
       if (!d) return "";
+      if (d.startsWith("0062")) d = d.slice(2); /* 00628/006208 -> 628/6208 */
       while (d.startsWith("620")) d = "62" + d.slice(3); /* v31 6208 -> 628 */
-      if (d.startsWith("0062")) d = d.slice(2); /* v31 00628 -> 628 */
       if (d.startsWith("62")) return d;
       if (d.startsWith("0")) return "62" + d.slice(1);
       if (d.startsWith("8")) return "62" + d;
@@ -3119,17 +3174,21 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (!pkg || !pkg.packageId) return { rawBase64: "", resolvedUrl: "" };
       const pid = String(pkg.packageId).trim();
       const rawF = String(pkg.fotoBukti || "").trim();
-      if (rawF.startsWith("data:image")) {
-        return { rawBase64: rawF, resolvedUrl: rawF };
+      /* audit v35: badge "FOTO ASLI" hanya untuk gambar utuh
+         (magic+ekor); rusak jatuh ke kartu resi digital. */
+      const normalRawF = fotoGambarNormal(rawF);
+      if (normalRawF) {
+        return { rawBase64: normalRawF, resolvedUrl: normalRawF };
       }
       try {
-        const directLs = localStorage.getItem("exceed_photo_" + pid);
-        if (directLs && directLs.startsWith("data:image")) {
+        const directLs = fotoGambarNormal(localStorage.getItem("exceed_photo_" + pid));
+        if (directLs) {
           return { rawBase64: directLs, resolvedUrl: directLs };
         }
       } catch (e) {}
-      if (memoryPhotoCache[pid] && memoryPhotoCache[pid].startsWith("data:image")) {
-        return { rawBase64: memoryPhotoCache[pid], resolvedUrl: memoryPhotoCache[pid] };
+      const normalMem = fotoGambarNormal(memoryPhotoCache[pid]);
+      if (normalMem) {
+        return { rawBase64: normalMem, resolvedUrl: normalMem };
       }
       if (rawF) {
         const url = resolvePackagePhotoUrl(rawF, pid, pkg.customerName, pkg.olshopName);
@@ -3145,7 +3204,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (!pkg) return null;
       const rawPhone = formatIndoWaPhone(pkg.customerPhone);
       if (!nomorWaValidJs(pkg.customerPhone)) {
-        showToast("⚠️ Nomor HP customer tidak valid (wajib 08, 10-13 digit)!", "#DC2626");
+        showToast("⚠️ Nomor HP customer tidak valid (wajib 08, minimal 10 digit)!", "#DC2626");
         return null;
       }
 
@@ -3542,9 +3601,17 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function handleZonaSelect(zid) {
       state.inputDraft.zonaId = zid;
-      const z = (db.zonas || []).find(item => item.id === zid);
+      /* audit v35: TRF008 sintetis hanya ada di getVisibleZonas bila
+         db.zonas tidak memuatnya; cari di sana juga, kalau tidak
+         ongkirDasarStr kosong dan submit terkunci padahal opsi Rp0
+         dipilih user. Harga lewat uangAngka ("10.000" tetap bersih). */
+      const z = (db.zonas || []).find(item => item.id === zid) ||
+        getVisibleZonas().find(item => item.id === zid);
       if (z) {
-        state.inputDraft.ongkirDasarStr = String(z.harga).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+        const h = uangAngka(z.harga);
+        state.inputDraft.ongkirDasarStr = h === null
+          ? (String(zid).trim().toUpperCase() === "TRF008" ? "0" : "")
+          : String(Math.trunc(h)).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
       } else {
         state.inputDraft.ongkirDasarStr = "";
       }
@@ -3614,13 +3681,16 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const el = document.getElementById("inputNamaPenerima");
       if (el) { try { el.focus(); el.scrollIntoView({block:"center"}); } catch(e) {} }
     }
-    /* HP penerima kanonik 08, 10-13 digit. 628/+62/0062/6208
-       dinormalisasi ke 08. Kosong, parsial, 021, 123, 8... tanpa 0,
-       dan kepanjangan (>13) TIDAK valid. */
+    /* HP penerima kanonik 08, MINIMAL 10 digit (vonis Tuan Muda
+       22 Des 2026: 14 digit format sah diterima, tidak ada batas atas
+       penolakan). 628/+62/0062/6208 dinormalisasi ke 08. Kosong,
+       <10 digit, 021, 123, 8... tanpa 0 TIDAK valid. Nomor janggal
+       (0800... / >14 digit) ditandai hpJanggal, bukan diblokir. */
     function hpPenerimaKanonik(val) {
       let d = String(val == null ? "" : val).trim().replace(/^[;'\s]+/, "").replace(/\D/g, "");
       if (!d) return "";
-      if (d.startsWith("00628")) d = "0" + d.slice(4);
+      if (d.startsWith("006208")) d = "0" + d.slice(5);
+      else if (d.startsWith("00628")) d = "0" + d.slice(4);
       else if (d.startsWith("6208")) d = "0" + d.slice(3);
       else if (d.startsWith("628")) d = "0" + d.slice(2);
       return d;
@@ -3628,19 +3698,28 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     function hpPenerimaValid(val) {
       /* v83/v31: huruf di nomor = tolak. Dulu huruf dibuang diam-diam
          ("0812 3456 789O" jadi nomor lain yang tetap valid). */
-      if (/[A-Za-z]/.test(String(val == null ? "" : val))) return false;
-      return /^08\d{8,11}$/.test(hpPenerimaKanonik(val));
+      const mentahHp = String(val == null ? "" : val).trim();
+      if (!/^[;'\s]*\+?[\d\s\-().]+$/.test(mentahHp)) return false;
+      return /^08\d{8,}$/.test(hpPenerimaKanonik(val));
+    }
+    /* Janggal != ditolak: awalan 0800 (bukan prefix seluler lazim)
+       atau >14 digit. Ditandai agar kurir/olshop cek ulang label. */
+    function hpJanggal(val) {
+      const k = hpPenerimaKanonik(val);
+      if (!/^08\d{8,}$/.test(k)) return "";
+      if (k.startsWith("0800")) return "awalan 0800 janggal, cek ulang label";
+      if (k.length > 14) return k.length + " digit (lebih dari 14), cek ulang label";
+      return "";
     }
     function alasanHpPenerima(val) {
       const mentah = String(val == null ? "" : val).trim();
       if (!mentah) return "No HP penerima wajib diisi";
       /* v32: huruf (mis. O bukan 0) alasan jelas, bukan kosong. */
-      if (/[A-Za-z]/.test(mentah)) return "No HP penerima tidak boleh mengandung huruf (wajib angka awalan 08, 10-13 digit)";
+      if (/[A-Za-z]/.test(mentah)) return "No HP penerima tidak boleh mengandung huruf (wajib angka awalan 08, minimal 10 digit)";
       const k = hpPenerimaKanonik(val);
-      if (/^08\d{8,11}$/.test(k)) return "";
-      if (k.length > 13 && k.startsWith("08")) return "No HP penerima kepanjangan (" + k.length + " digit, wajib 10-13 digit awalan 08)";
-      if (k.startsWith("08")) return "No HP penerima kurang digit (" + k.length + " digit, wajib 10-13 digit awalan 08)";
-      return "No HP penerima tidak valid (wajib awalan 08, 10-13 digit; 628/+62 boleh)";
+      if (/^08\d{8,}$/.test(k)) return "";
+      if (k.startsWith("08")) return "No HP penerima kurang digit (" + k.length + " digit, wajib minimal 10 digit awalan 08)";
+      return "No HP penerima tidak valid (wajib awalan 08, minimal 10 digit; 628/+62 boleh)";
     }
     function tolakHpPenerima(val) {
       showToast("⛔ " + alasanHpPenerima(val) + " — paket tidak disimpan.", "#991B1B");
@@ -3719,19 +3798,26 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         const bersihB64 = String(b64 || "").replace(/\s/g, "");
         if (bersihB64.length < 24 || bersihB64.length % 4 === 1 ||
             !/^[A-Za-z0-9+/]+={0,2}$/.test(bersihB64)) return null;
-        const bin = atob(bersihB64);
-        if (bin.length < 12) return null;
+        /* audit v35: decode kepala (24 char) + ekor (16 char) saja,
+           bukan foto utuh — cek magic kini juga di jalur render
+           kartu/WA, HP lambat tidak decode ratusan KB per kartu.
+           Panjang asli dari hitungan base64 (padding dikurangi). */
+        const pad = bersihB64.endsWith("==") ? 2 : (bersihB64.endsWith("=") ? 1 : 0);
+        const panjang = Math.floor(bersihB64.length / 4) * 3 - pad;
+        if (panjang < 12) return null;
+        const binAwal = atob(bersihB64.slice(0, 24));
+        const binAkhir = atob(bersihB64.slice(-16));
         const awal = [], akhir = [];
-        for (let i = 0; i < Math.min(16, bin.length); i++) awal.push(bin.charCodeAt(i));
-        for (let i = Math.max(0, bin.length - 12); i < bin.length; i++) akhir.push(bin.charCodeAt(i));
-        return { awal, akhir, panjang: bin.length };
+        for (let i = 0; i < Math.min(16, binAwal.length); i++) awal.push(binAwal.charCodeAt(i));
+        for (let i = 0; i < binAkhir.length; i++) akhir.push(binAkhir.charCodeAt(i));
+        return { awal, akhir, panjang };
       } catch (e) { return null; }
     }
     function fotoGambarNormal(f) {
       let t = String(f == null ? "" : f).trim();
       if (!t) return "";
       let b64 = "";
-      const m = t.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,([\s\S]*)$/);
+      const m = t.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,([\s\S]*)$/i);
       if (m) b64 = m[1].replace(/\s/g, "").replace(/-/g, "+").replace(/_/g, "/");
       else if (/^[A-Za-z0-9+/=_-]+$/.test(t.replace(/\s/g, "")) && t.replace(/\s/g, "").length >= 24)
         b64 = t.replace(/\s/g, "").replace(/-/g, "+").replace(/_/g, "/");
@@ -3762,12 +3848,17 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
        bisa kosong padahal zona tampil dari getVisibleZonas. */
     function ongkirNolSahInput(d) {
       const zid = String((d && d.zonaId) || "").trim().toUpperCase();
+      if (!zid) return false; // v35 samakan App v94: zona kosong bukan FREE
       if (zid === "TRF008") return true;
       let daftar = (db.zonas || []).slice();
       try { daftar = daftar.concat(getVisibleZonas() || []); } catch (e) {}
-      const z = daftar.find(x => String(x.id || "").trim().toUpperCase() === zid);
-      return !!z && (String(z.id || "").trim().toUpperCase() === "TRF008" ||
-        /FREE/i.test(String(z.nama || "") + " " + String(z.alasan || "")));
+      /* v35: semua entri ber-id sama diperiksa (mentah + ternormalisasi,
+         find() lama bisa tertutup entri pertama), label FREE sebagai
+         kata utuh boleh di nama/alasan/keterangan. */
+      return daftar
+        .filter(x => String(x.id || "").trim().toUpperCase() === zid)
+        .some(z => String(z.id || "").trim().toUpperCase() === "TRF008" ||
+          !/\b(NON|NOT|NO|BUKAN|TIDAK)[\s-]*FREE\b/i.test([z.nama, z.alasan, z.keterangan].join(" ")) && /\bFREE\b/i.test([z.nama, z.alasan, z.keterangan].join(" ")));
     }
     function daftarKurangInput() {
       const d = state.inputDraft || {};
@@ -3799,7 +3890,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function isPickupFormComplete() {
       const p = state.pickupDraft;
-      return p.lokasi.trim() !== "" && p.estimasi.trim() !== "" && normalizeIndoPhone(p.hp).length >= 9;
+      /* audit v35: HP jemput kanonik sama penerima (08, minimal 10 digit;
+         628/+62 boleh, 8.. tanpa 0 boleh karena auto-isi HP toko
+         dari server bisa begitu). Dulu >=9 digit: 123456789, 021..,
+         lolos jadi nomor jemput/WA kurir yang salah. 14 digit sah (vonis 22 Des). */
+      const hpMentah = String(p.hp || "").trim();
+      const hpSah = !/[A-Za-z]/.test(hpMentah) &&
+        (hpPenerimaValid(hpMentah) || /^8\d{8,}$/.test(hpMentah.replace(/\D/g, "")));
+      return p.lokasi.trim() !== "" && p.estimasi.trim() !== "" && hpSah;
     }
 
     function refreshLiveFormState() {
@@ -3820,6 +3918,13 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         if (elV && elV.textContent !== vStr) elV.textContent = vStr;
         if (elT && elT.textContent !== tStr) elT.textContent = tStr;
 
+        const hintJanggal = document.getElementById("hpJanggalHint");
+        if (hintJanggal) {
+          const janggal = hpJanggal(d.customerPhone);
+          hintJanggal.style.display = janggal ? "" : "none";
+          const teksJanggal = janggal ? "⚠️ No HP " + janggal + " — tetap bisa submit." : "";
+          if (hintJanggal.textContent !== teksJanggal) hintJanggal.textContent = teksJanggal;
+        }
         const btn = document.getElementById("btnSubmitOlshopPkg");
         if (btn) {
           const ok = isOlshopInputComplete();
@@ -3869,6 +3974,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (o) o.remove();
     }
     function selesaikanLoginPortal(idOlshop, namaOlshop, phone, lokasi) {
+      sesiEpochPortal++; // v35 sesi baru: respons akun sebelumnya basi
       state.isLoggedIn = true;
       state.activeOlshopId = idOlshop;
       state.activeShop = namaOlshop || idOlshop;
@@ -3894,7 +4000,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (!/^\+?[\d\s\-.()]+$/.test(ketik)) return ketik; // password non-numerik: apa adanya
       let inti = ketik.replace(/\D/g, "");
       if (inti.length < 9) return ketik;
-      if (inti.startsWith("62")) inti = inti.slice(2);
+      /* audit v35: 6208../00628.. sama seperti hpPenerimaKanonik/WA,
+         jangan jadi 00812../00628.. yang pasti ditolak server. */
+      if (inti.startsWith("006208")) inti = inti.slice(5);
+      else if (inti.startsWith("00628")) inti = inti.slice(4);
+      else if (inti.startsWith("6208")) inti = inti.slice(3);
+      else if (inti.startsWith("62")) inti = inti.slice(2);
       else if (inti.startsWith("0")) inti = inti.slice(1);
       return "0" + inti;
     }
@@ -4002,6 +4113,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function logoutOlshop() {
+      sesiEpochPortal++; // v35 respons sync sebelum logout basi
       hapusTokenPortal();
       bersihkanCachePrivatPortal();
       state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "", keterangan: "", fotoBase64: "" };
@@ -4608,6 +4720,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
               <input id="inputNamaPenerima" type="text" value="${esc(d.customerName)}" oninput="state.inputDraft.customerName=this.value; scheduleLiveFormRefresh();" placeholder="Nama pembeli (wajib diisi)..." required>
               <label>No Telepon / WA*</label>
               <input id="inputHpPenerima" type="text" inputmode="numeric" value="${esc(d.customerPhone)}" oninput="handleDigitsInput(this, 'custPhone')" placeholder="0812..." required>
+              <div class="muted" id="hpJanggalHint" style="margin-top:6px;color:#B45309;font-weight:800;${hpJanggal(d.customerPhone) ? "" : "display:none"}">${hpJanggal(d.customerPhone) ? "⚠️ No HP " + esc(hpJanggal(d.customerPhone)) + " — tetap bisa submit." : ""}</div>
               <label>Alamat Lengkap Penerima*</label>
               <textarea rows="2" oninput="state.inputDraft.address=this.value; scheduleLiveFormRefresh();" placeholder="Jalan, patokan rumah, kelurahan/distrik..." required>${esc(d.address)}</textarea>
               <label><img class=ikon-ai data-ikon=lacak alt=> Pilih Area Pengantaran*</label>
@@ -4743,8 +4856,24 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       `;
       container.scrollTop = prevScrollTop;
     }
+    /* v35 guard dobel submit: finalize TIDAK lagi membuka kunci
+       submitPaketSedangProses di baris pertama tanpa kunci sendiri.
+       Kunci finalizePaketSedangProses menahan pemicu ulang/re-entrant
+       selama finalize jalan; kedua kunci baru dibuka di finally,
+       sesudah draft dibersihkan (sukses) atau utuh (gagal, boleh
+       ketuk lagi). submitOlshopPackage tetap memegang kunci submit
+       selama watermark async, jadi ketuk ganda tetap tertahan. */
     function finalizeAndSubmitOlshopPackage(finalFotoBase64) {
-      submitPaketSedangProses = false;
+      if (finalizePaketSedangProses) return;
+      finalizePaketSedangProses = true;
+      try {
+        finalizeAndSubmitOlshopPackageInti(finalFotoBase64);
+      } finally {
+        finalizePaketSedangProses = false;
+        submitPaketSedangProses = false;
+      }
+    }
+    function finalizeAndSubmitOlshopPackageInti(finalFotoBase64) {
       if (!namaPenerimaValid(state.inputDraft.customerName)) { tolakNamaPenerimaKosong(); return; }
       if (!hpPenerimaValid(state.inputDraft.customerPhone)) { tolakHpPenerima(state.inputDraft.customerPhone); return; }
       const fotoEfektifFinal = fotoGambarNormal(finalFotoBase64) ||
@@ -4809,12 +4938,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         renderApp();
         return;
       }
-      if (newPkg.fotoBukti) {
-        saveLocalPhotoCache(newPkg.packageId, newPkg.fotoBukti, newPkg.customerName, newPkg.olshopName);
-      }
-      /* v32: outbox DULU sebelum db.packages/saveSharedDb. Gagal
-         simpan outbox = paket TIDAK masuk daftar, draft TIDAK
-         dibuang, tidak ada paket tampil tapi tak pernah terkirim. */
+      /* v35: outbox DULU sebelum cache foto + db.packages. Cache foto
+         duluan bisa menghabiskan kuota localStorage sehingga
+         simpanOutbox gagal dan foto yatim tertinggal; sekarang foto
+         hanya di-cache bila outbox sukses (di bawah). Gagal simpan
+         outbox = paket TIDAK masuk daftar, draft TIDAK dibuang. */
       const outboxTersimpan = simpanOutbox({
         key: "paket:" + newPkg.packageId,
         kind: "paket",
@@ -4848,6 +4976,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (!outboxTersimpan) {
         showToast("⛔ Paket TIDAK disimpan: antrean kirim gagal tersimpan (penyimpanan HP penuh/gagal). Isian form tetap utuh — kosongkan ruang HP, lalu ketuk simpan lagi. Jangan tutup Portal.", "#991B1B");
         return;
+      }
+      if (newPkg.fotoBukti) {
+        saveLocalPhotoCache(newPkg.packageId, newPkg.fotoBukti, newPkg.customerName, newPkg.olshopName);
       }
       forgetConfirmedSyncKey(packageSyncKey(newPkg));
       db.packages = [newPkg, ...(db.packages || [])];
@@ -6263,6 +6394,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (syncIcon && !silent) syncIcon.classList.add("animate-spin");
       if (!silent) showToast("Menyinkronkan data terbaru...", "#4F46E5");
 
+      /* v35: tangkap identitas sesi saat request berangkat. Respons
+         akun A yang selesai sesudah logout/ganti akun B tidak boleh
+         menimpa db B (applyServerSnapshot memakai state aktif). */
+      const reqEpoch = sesiEpochPortal;
+      const reqOlshopId = String(state.activeOlshopId || "");
       const syncBody = new URLSearchParams();
       syncBody.append("action", "getInitData");
       tambahAuthPortal(syncBody);
@@ -6273,6 +6409,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         .then(r => r.json())
         .then(res => {
           if (syncIcon) syncIcon.classList.remove("animate-spin");
+          /* v35 sesi berubah di tengah jalan (logout/login akun lain/
+             paksa login ulang): buang respons basi utuh — jangan apply,
+             jangan tangani kode auth-nya ke sesi baru, jangan tandai
+             gagal (sync sesi baru jalan sendiri). */
+          if (!state.isLoggedIn || sesiEpochPortal !== reqEpoch ||
+              String(state.activeOlshopId || "") !== reqOlshopId) return;
           if (tanganiKodeAuthPortal(res)) return;
           if (res && res.status === "success" && res.data && (Array.isArray(res.data.packages) || Array.isArray(res.data.jemputan))) {
             finishSyncSuccess(applyServerSnapshot(res.data, !!authToken), silent);
@@ -6282,6 +6424,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         })
         .catch(() => {
           if (syncIcon) syncIcon.classList.remove("animate-spin");
+          if (!state.isLoggedIn || sesiEpochPortal !== reqEpoch ||
+              String(state.activeOlshopId || "") !== reqOlshopId) return;
           finishSyncFailure(silent);
         })
         .finally(() => {
