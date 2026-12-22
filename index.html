@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v38-20261223">
+  <meta name="portal-versi" content="v39-20261223">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -1236,7 +1236,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       // tidak boleh tertinggal untuk akun berikutnya di HP yang sama.
       // Foto outbox dipertahankan di dalam bersihkanCachePrivatPortal.
       try { bersihkanCachePrivatPortal(); } catch (e) {}
-      state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "CASH", keterangan: "", fotoBase64: "" };
+      state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "", keterangan: "", fotoBase64: "" };
       state.pickupDraft = { lokasi: "", estimasi: "", hp: "", koordinatGps: "", kloter: 1 };
       state.searchQuery = ""; state.startDate = ""; state.endDate = "";
       state.statusFilter = "ALL"; state.trackPage = 1; state.activeTab = "olshop_home";
@@ -3901,10 +3901,6 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (m === "TF KURIR" || m === "TRANSFER KANTOR") return "TF KANTOR";
       return METODE_BAYAR_INPUT.includes(m) ? m : "CASH";
     }
-    function pilihMetodeBayarInput(m) {
-      state.inputDraft.metodeBayar = normalisasiMetodeBayarInput(m);
-      renderApp();
-    }
     /* Foto: magic bytes JPEG/PNG/WebP + ekor file utuh. "AAAA",
        data:image/jpeg;base64,CACHE, URL, dan base64 rusak ditolak.
        Raw base64/base64url dinormalisasi, mime mengikuti magic. */
@@ -4017,7 +4013,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         kurang.push("Ongkir volume tidak valid (negatif/non-numerik ditolak)");
       else if ((uangAngka(d.volStr) || 0) > 999999999999999)
         kurang.push("Ongkir volume terlalu besar");
-      d.metodeBayar = normalisasiMetodeBayarInput(d.metodeBayar);
+      d.metodeBayar = ""; /* vonis ell: metode tidak dipilih saat input */
       if (!hasOlshopDraftPhoto()) kurang.push("Foto paket");
       return kurang;
     }
@@ -4258,7 +4254,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       sesiEpochPortal++; // v35 respons sync sebelum logout basi
       hapusTokenPortal();
       bersihkanCachePrivatPortal();
-      state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "CASH", keterangan: "", fotoBase64: "" };
+      state.inputDraft = { draftPackageId: "", draftInputTime: "", rawPhotoBase64: "", customerName: "", customerPhone: "", address: "", areaName: "", zonaId: "", ongkirDasarStr: "", hargaStr: "0", volStr: "0", status: "SIAP ANTAR", metodeBayar: "", keterangan: "", fotoBase64: "" };
       state.pickupDraft = { lokasi: "", estimasi: "", hp: "", koordinatGps: "", kloter: 1 };
       state.searchQuery = ""; state.startDate = ""; state.endDate = "";
       state.statusFilter = "ALL"; state.trackPage = 1; state.activeTab = "olshop_home";
@@ -4888,14 +4884,6 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
                 <div><label>Ongkir Dasar*</label><input id="ongkirDasarInput" type="text" inputmode="numeric" value="${esc(d.ongkirDasarStr)}" readonly placeholder="Auto Zona"></div>
                 <div><label>Volume (Rp)</label><input type="text" inputmode="numeric" value="${esc(d.volStr || '0')}" oninput="handleRupiahInput(this, 'volStr')" placeholder="0"></div>
               </div>
-              <label>Metode Bayar*</label>
-              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px" role="radiogroup" aria-label="Metode Bayar">
-                ${METODE_BAYAR_INPUT.map(mt => {
-                  const act = normalisasiMetodeBayarInput(d.metodeBayar) === mt;
-                  return `<button type="button" role="radio" aria-checked="${act}" onclick="pilihMetodeBayarInput('${mt}')" style="padding:11px 4px;border-radius:12px;font-size:12px;font-weight:900;cursor:pointer;border:2px solid ${act ? "#0284C7" : "#CBD5E1"};background:${act ? "#0284C7" : "#FFFFFF"};color:${act ? "#FFFFFF" : "#64748B"}">${act ? "✓ " : ""}${mt}</button>`;
-                }).join("")}
-              </div>
-              <div class="muted" style="margin-top:6px">Default CASH. Pilih TF OLSHOP bila pembeli transfer ke olshop, TF KANTOR bila transfer ke kantor.</div>
               <div class="calc">Harga Barang: <b id="calcHargaLbl">${rupiah(h)}</b><br>Ongkir Dasar (Auto Zona): <b id="calcDasarLbl">${rupiah(o)}</b><br>Ongkir Volume: <b id="calcVolLbl">${rupiah(v)}</b><br><span class="total">TOTAL TAGIHAN COD: <span id="calcTotalLbl">${rupiah(tot)}</span></span></div>
               <button id="btnSubmitOlshopPkg" type="button" class="btn" onclick="submitOlshopPackage()" ${canSub ? '' : 'disabled'}>
                 ${canSub ? `SUBMIT PAKET (${rupiah(tot)})` : 'BELUM BISA SUBMIT — KURANG: ' + daftarKurangInput().join(', ').toUpperCase()}
@@ -5080,7 +5068,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         tambahanOngkir: v,
         totalTagihan: tot,
         status: "SIAP ANTAR",
-        metodeBayar: normalisasiMetodeBayarInput(d.metodeBayar),
+        metodeBayar: "",
         keterangan: "",
         kurirId: kr.id,
         kurirNama: kr.nama,
