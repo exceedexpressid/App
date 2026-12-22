@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v35-20261222">
+  <meta name="portal-versi" content="v36-20261222">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -2299,6 +2299,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       let terkirim = 0;
       let gagal = 0;
       let ditahanFoto = 0;
+      let ditahanReplay = 0;
       const resiDitahanFoto = [];
       try {
         for (const item of milikSaya) {
@@ -2310,6 +2311,27 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
               loadConfirmedSyncKeys().has(syncKeyItem)) {
             simpanOutboxList(muatOutbox().filter(x => x.key !== item.key));
             terkirim++;
+            continue;
+          }
+          /* v36 bug ubah/hapus: whitelist action + gerbang replay.
+             Action asing/rusak dari payload lama ditahan, tidak dikirim
+             (server membalas no-op sukses = sukses palsu, paket hilang).
+             Item yang sudah pernah dicoba kirim tidak dikirim ulang
+             sebelum sync sukses membuktikan resi tidak ada di server
+             (_terbuktiTidakAdaMs > lastTryAt): respons hilang padahal
+             server commit + master sudah edit/SUKSES/hapus, kirim ulang
+             payload lama menimpa perubahan master itu. */
+          const _actionItem = String((item.payload || {}).action || "");
+          const _actionSah = item.kind === "paket" ? _actionItem === "addPackage"
+            : item.kind === "jemput" ? _actionItem === "tambahJemput" : false;
+          if (!_actionSah) {
+            ditahanReplay++;
+            catatGagalOutbox(item.key, "ACTION_TIDAK_DIKENAL_DITAHAN");
+            continue;
+          }
+          if ((Number(item.attempts) || 0) > 0 &&
+              !(Number(item._terbuktiTidakAdaMs) > Number(item.lastTryAt || 0))) {
+            ditahanReplay++;
             continue;
           }
           const body = new URLSearchParams();
@@ -2420,7 +2442,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           try { applyRealtimeUiUpdate(); } catch (e) {}
         }
       }
-      if (ditahanFoto > 0 && beriToast) {
+      if (ditahanReplay > 0 && beriToast && !terkirim && !ditahanFoto) {
+        showToast("⏳ " + ditahanReplay + " data lama menunggu bukti sinkronisasi sebelum dikirim ulang agar tidak menimpa perubahan terbaru. Jangan input ulang.", "#92400E");
+        triggerRealtimeSyncNow();
+      } else if (ditahanFoto > 0 && beriToast) {
         showToast("⚠️ " + ditahanFoto + " paket DITAHAN belum terkirim (resi " +
           resiDitahanFoto.join(", ") + "): foto tidak ditemukan/rusak, atau nama/No HP penerima tidak valid di antrean lama. Paket tidak dikirim dan tidak dihapus — jangan input ulang, hubungi CS Exceed Express.", "#991B1B");
         if (terkirim > 0) triggerRealtimeSyncNow();
@@ -3991,7 +4016,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       firstDownloadDone = false;
       syncAwalRetry = 0;
       tampilLoadingSyncPortal();
-      try { prosesOutbox(false); } catch (e) {}
+      /* v36: jangan prosesOutbox sebelum sync pembukti login;
+         finishSyncSuccess yang memproses outbox sesudah snapshot. */
       try { triggerRealtimeSyncNow(); } catch (e) { sembunyiLoadingSyncPortal(); }
     }
 
@@ -4186,7 +4212,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function extractPkgDateYmd(p) {
       if (!p) return "";
-      const raw = String(p.dateString || p.tanggalMulai || p.tanggalSelesai || "").trim();
+      const raw = String(p.tanggalMulai || p.dateString || p.tanggalSelesai || "").trim(); /* v36: edit tanggalMulai master menang atas dateString basi */
       if (!raw) return "";
       const mIso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
       if (mIso) return `${mIso[1]}-${mIso[2]}-${mIso[3]}`;
@@ -4277,8 +4303,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const statusFiltered = dateFiltered.filter(p => {
         const st = String(p.status || "SIAP ANTAR").trim().toUpperCase();
         if (!state.statusFilter || state.statusFilter === "ALL") return true;
-        if (state.statusFilter === "SIAP ANTAR") return st !== "SUKSES" && st !== "PENDING" && st !== "CANCEL" && st !== "BATAL";
-        if (state.statusFilter === "CANCEL") return st === "CANCEL" || st === "BATAL";
+        if (state.statusFilter === "SIAP ANTAR") return st !== "SUKSES" && st !== "PENDING" && st !== "CANCEL" && st !== "BATAL" && st !== "DIBATALKAN" && st !== "CANCELLED";
+        if (state.statusFilter === "CANCEL") return st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED";
         return st === state.statusFilter;
       });
       const q = state.searchQuery.trim().toLowerCase();
@@ -4370,7 +4396,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         const st = String(p.status || "SIAP ANTAR").trim().toUpperCase();
         if (st === "SUKSES") sukses++;
         else if (st === "PENDING") pend++;
-        else if (st === "CANCEL" || st === "BATAL") canc++;
+        else if (st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED") canc++;
         else siap++;
       });
       const totalAllPkgs = (dateFiltered || []).length;
@@ -4660,7 +4686,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
             hakBarang += h;
           }
         } else if (st === "PENDING") pend++;
-        else if (st === "CANCEL" || st === "BATAL") canc++;
+        else if (st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED") canc++;
         else siap++;
       });
       const totalAllPkgs = dateFiltered.length;
@@ -5439,7 +5465,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           else { setoranBrg += h; netPkg = h; }
           if (statusPencairanCair(p)) sudahSetorVal += netPkg;
         } else if (st === "PENDING") pend++;
-        else if (st === "CANCEL" || st === "BATAL") canc++;
+        else if (st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED") canc++;
         else siap++;
       });
       const estimasiSetoran = setoranBrg - tfMinusOngkir;
@@ -6334,6 +6360,18 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function finishSyncSuccess(hasChanged, silent) {
       sembunyiLoadingSyncPortal();
+      /* v36: snapshot baru saja membuktikan item outbox yang tersisa
+         tidak ada di server (yang ada sudah dibuang
+         bersihkanOutboxTerkonfirmasi); tandai agar gerbang replay
+         mengizinkan kirim ulang item yang pernah gagal. */
+      try {
+        const _listBukti = muatOutbox();
+        let _berubahBukti = false;
+        _listBukti.forEach(x => {
+          if (outboxMilikSaya(x)) { x._terbuktiTidakAdaMs = Date.now(); _berubahBukti = true; }
+        });
+        if (_berubahBukti) simpanOutboxList(_listBukti);
+      } catch (e) {}
       try { prosesOutbox(false); } catch (e) {}
       const wasFirstDownload = !firstDownloadDone;
       firstDownloadDone = true;
@@ -6455,7 +6493,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     window.addEventListener("online", () => {
       updateHeaderSyncBadge(true, "Online • Sinkron Otomatis");
-      try { prosesOutbox(true); } catch (e) {}
+      /* v36: online = sync pembukti dulu; outbox diproses
+         finishSyncSuccess, bukan replay buta payload lama. */
       nextSyncDueAt = Math.min(nextSyncDueAt, Date.now());
       ensureSyncTick();
       tickSyncCheck();
