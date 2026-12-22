@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v36-20261222">
+  <meta name="portal-versi" content="v37-20261222">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -1964,6 +1964,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     // grace 24 jam lalu hilang tanpa pernah sampai server. Id resi/jemput
     // yang sama dipakai ulang: server dedupe per id, bukan dobel baru.
     let outboxStorageError = false;
+    /* v37: bukti snapshot terakhir untuk gerbang replay: jenis daftar
+       yang BENAR-BENAR diterapkan + waktu request sync berangkat.
+       Snapshot parsial/kosong-diabaikan tidak membuktikan apa-apa,
+       attempt sesudah request berangkat tidak dibuka snapshot lama. */
+    let buktiSnapshotTerakhir = null;
     function muatOutbox() {
       try {
         const raw = localStorage.getItem(OUTBOX_STORAGE_KEY);
@@ -2194,7 +2199,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const idKandidat = String((kandidat && kandidat.packageId) || "").trim().toUpperCase();
       return (packages || []).find(p => {
         const st = String(p.status || "").trim().toUpperCase();
-        if (st === "CANCEL" || st === "BATAL") return false;
+        if (st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED") return false;
         if (idKandidat && String(p.packageId || "").trim().toUpperCase() === idKandidat) return false;
         if (extractPkgDateYmd(p) !== hariIni) return false;
         return normalizeIndoPhone(p.customerPhone) === hp &&
@@ -2222,6 +2227,18 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         it.attempts = (Number(it.attempts) || 0) + 1;
         it.lastTryAt = Date.now();
         if (alasan) it.lastError = String(alasan);
+        simpanOutboxList(list);
+      }
+    }
+    /* v37: ditahan LOKAL (action asing/nama/HP/alamat/ongkir/foto)
+       bukan percobaan kirim: attempts/lastTryAt tidak naik, supaya
+       alasan ditahan tidak tertutup gerbang replay dan item sah
+       yang diperbaiki CS tidak menunggu bukti sync baru. */
+    function catatDitahanOutbox(key, alasan) {
+      const list = muatOutbox();
+      const it = list.find(x => x.key === key);
+      if (it && alasan && it.lastError !== String(alasan)) {
+        it.lastError = String(alasan);
         simpanOutboxList(list);
       }
     }
@@ -2300,6 +2317,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       let gagal = 0;
       let ditahanFoto = 0;
       let ditahanReplay = 0;
+      let ditahanAction = 0;
       const resiDitahanFoto = [];
       try {
         for (const item of milikSaya) {
@@ -2325,8 +2343,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           const _actionSah = item.kind === "paket" ? _actionItem === "addPackage"
             : item.kind === "jemput" ? _actionItem === "tambahJemput" : false;
           if (!_actionSah) {
-            ditahanReplay++;
-            catatGagalOutbox(item.key, "ACTION_TIDAK_DIKENAL_DITAHAN");
+            ditahanAction++;
+            catatDitahanOutbox(item.key, "ACTION_TIDAK_DIKENAL_DITAHAN");
             continue;
           }
           if ((Number(item.attempts) || 0) > 0 &&
@@ -2343,7 +2361,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
                 !hpPenerimaValid(_pl.noHpCustomer || _pl.customerPhone || _pl.noHp)) {
               ditahanFoto++;
               resiDitahanFoto.push(String(_pl.idPaket || item.key || "-"));
-              catatGagalOutbox(item.key, !namaPenerimaValid(_pl.namaCustomer || _pl.customerName)
+              catatDitahanOutbox(item.key, !namaPenerimaValid(_pl.namaCustomer || _pl.customerName)
                 ? "NAMA_PENERIMA_TIDAK_VALID_DITAHAN" : "NO_HP_PENERIMA_TIDAK_VALID_DITAHAN");
               continue;
             }
@@ -2378,7 +2396,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
                 (_volPl && !uangInputValid(_volPl, false)) || !_ongkirSahPl) {
               ditahanFoto++;
               resiDitahanFoto.push(String(_pl.idPaket || item.key || "-"));
-              catatGagalOutbox(item.key, !_alamatPl ? "ALAMAT_KOSONG_DITAHAN" :
+              catatDitahanOutbox(item.key, !_alamatPl ? "ALAMAT_KOSONG_DITAHAN" :
                 !_ongkirSahPl ? "ONGKIR_DASAR_TIDAK_VALID_DITAHAN" : "HARGA_VOLUME_TIDAK_VALID_DITAHAN");
               continue;
             }
@@ -2393,7 +2411,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
             if (!foto) {
               ditahanFoto++;
               resiDitahanFoto.push(String((item.payload && item.payload.idPaket) || item.key || "-"));
-              catatGagalOutbox(item.key, "FOTO_TIDAK_DITEMUKAN_DITAHAN");
+              catatDitahanOutbox(item.key, "FOTO_TIDAK_DITEMUKAN_DITAHAN");
               continue;
             }
             body.set("fotoBase64", foto);
@@ -2442,7 +2460,9 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           try { applyRealtimeUiUpdate(); } catch (e) {}
         }
       }
-      if (ditahanReplay > 0 && beriToast && !terkirim && !ditahanFoto) {
+      if (ditahanAction > 0 && beriToast) {
+        showToast("⚠️ " + ditahanAction + " data lama DITAHAN (jenis kiriman tidak dikenal, tidak dikirim dan tidak dihapus). Jangan input ulang, hubungi CS Exceed Express.", "#991B1B");
+      } else if (ditahanReplay > 0 && beriToast && !terkirim && !ditahanFoto) {
         showToast("⏳ " + ditahanReplay + " data lama menunggu bukti sinkronisasi sebelum dikirim ulang agar tidak menimpa perubahan terbaru. Jangan input ulang.", "#92400E");
         triggerRealtimeSyncNow();
       } else if (ditahanFoto > 0 && beriToast) {
@@ -2742,7 +2762,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
       const stUpper = String(newStatus || "").toUpperCase();
       if (iconEl) {
-        iconEl.textContent = stUpper === "SUKSES" ? "✅" : stUpper === "PENDING" ? "⏳" : (stUpper === "CANCEL" || stUpper === "BATAL") ? "❌" : stUpper === "CAIR" ? "💰" : "📦";
+        iconEl.textContent = stUpper === "SUKSES" ? "✅" : stUpper === "PENDING" ? "⏳" : (stUpper === "CANCEL" || stUpper === "BATAL" || stUpper === "DIBATALKAN" || stUpper === "CANCELLED") ? "❌" : stUpper === "CAIR" ? "💰" : "📦";
       }
       if (resiEl) resiEl.textContent = pkgId || "EXCEED";
       if (titleEl) titleEl.textContent = "Paket " + (custName || "Customer") + " ➔ " + stUpper;
@@ -4212,17 +4232,23 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function extractPkgDateYmd(p) {
       if (!p) return "";
-      const raw = String(p.tanggalMulai || p.dateString || p.tanggalSelesai || "").trim(); /* v36: edit tanggalMulai master menang atas dateString basi */
-      if (!raw) return "";
-      const mIso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-      if (mIso) return `${mIso[1]}-${mIso[2]}-${mIso[3]}`;
-      const mId = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-      if (mId) {
-        const dd = String(mId[1]).padStart(2, "0");
-        const mm = String(mId[2]).padStart(2, "0");
-        return `${mId[3]}-${mm}-${dd}`;
+      /* v36: edit tanggalMulai master menang atas dateString basi.
+         v37: tanggalMulai sampah ("-", teks) tidak menutup
+         dateString sah; kolom pertama yang terbaca tanggal menang. */
+      for (const kolom of [p.tanggalMulai, p.dateString, p.tanggalSelesai]) {
+        const raw = String(kolom || "").trim();
+        if (!raw) continue;
+        const mIso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (mIso && +mIso[2] >= 1 && +mIso[2] <= 12 && +mIso[3] >= 1 && +mIso[3] <= 31)
+          return `${mIso[1]}-${mIso[2]}-${mIso[3]}`;
+        const mId = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+        if (mId && +mId[2] >= 1 && +mId[2] <= 12 && +mId[1] >= 1 && +mId[1] <= 31) {
+          const dd = String(mId[1]).padStart(2, "0");
+          const mm = String(mId[2]).padStart(2, "0");
+          return `${mId[3]}-${mm}-${dd}`;
+        }
       }
-      return raw.length >= 10 ? raw.substring(0, 10) : "";
+      return "";
     }
 
     function getMyShopPackages() {
@@ -4349,7 +4375,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           <div class="aksi halaman">${pages.join("")}</div>`;
       }
 
-      const kelasStatus = st => st === "SUKSES" ? "s-sukses" : st === "PENDING" ? "s-pending" : (st === "CANCEL" || st === "BATAL") ? "s-cancel" : "s-siap";
+      const kelasStatus = st => st === "SUKSES" ? "s-sukses" : st === "PENDING" ? "s-pending" : (st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED") ? "s-cancel" : "s-siap";
       const belumTerkirimKeys = kunciOutboxBelumTerkirim();
       const kartu = pageItems.map(pkg => {
         const st = String(pkg.status || "SIAP ANTAR").trim().toUpperCase();
@@ -4361,7 +4387,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         const kurirArea = (profile && profile.area) || "";
         const kurirHp = profile ? formatDisplayIndoPhone(profile.phone || profile.noHp || profile.telp || "") : "";
         const metodeClean = String(pkg.metodeBayar || "").trim();
-        const bawah = (st === "CANCEL" || st === "PENDING") && ketClean
+        const bawah = (st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED" || st === "PENDING") && ketClean
           ? `⚠️ Ket: ${esc(ketClean)}`
           : `Brg: ${rupiah(pkg.hargaPaket)} | Ongkir: ${rupiah(ongkirPaketAngka(pkg))}${uangAngka(pkg.tambahanOngkir) ? '+' + rupiah(pkg.tambahanOngkir) : ''}`;
         const fotoUrl = hasPhoto ? resolvePackagePhotoUrl(pkg.fotoBukti, pkg.packageId, pkg.customerName, pkg.olshopName || pkg.namaOlshop || state.activeShop) : "";
@@ -5470,12 +5496,12 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       });
       const estimasiSetoran = setoranBrg - tfMinusOngkir;
       const belumCairVal = estimasiSetoran - sudahSetorVal;
-      const kelasSt = st => st === "SUKSES" ? "st-sukses" : st === "PENDING" ? "st-pending" : (st === "CANCEL" || st === "BATAL") ? "st-cancel" : "st-siap";
+      const kelasSt = st => st === "SUKSES" ? "st-sukses" : st === "PENDING" ? "st-pending" : (st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED") ? "st-cancel" : "st-siap";
       const _batasStage = batasBarisCanvas(dateFiltered);
       const baris = dateFiltered.length ? _batasStage.tampil.map((p, i) => {
         const st = String(p.status || "SIAP ANTAR").trim().toUpperCase();
         const ket = cleanKeterangan(p.keterangan);
-        const hasKet = (st === "PENDING" || st === "CANCEL" || st === "BATAL") && ket !== "";
+        const hasKet = (st === "PENDING" || st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED") && ket !== "";
         const h = uangAngka(p.hargaPaket) || 0;
         const o = ongkirPaketAngka(p);
         const v = uangAngka(p.tambahanOngkir) || 0;
@@ -5619,7 +5645,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           }
         } else if (st === "PENDING") {
           pend++;
-        } else if (st === "CANCEL" || st === "BATAL") {
+        } else if (st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED") {
           canc++;
         } else {
           siap++;
@@ -5637,7 +5663,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const rowMeta = batasBarisCanvas(dateFiltered).tampil.map(p => {
         const st = String(p.status || "SIAP ANTAR").trim().toUpperCase();
         const ket = cleanKeterangan(p.keterangan);
-        const hasKet = (st === "PENDING" || st === "CANCEL" || st === "BATAL") && ket !== "";
+        const hasKet = (st === "PENDING" || st === "CANCEL" || st === "BATAL" || st === "DIBATALKAN" || st === "CANCELLED") && ket !== "";
         return { pkg: p, st, ket, hasKet, h: hasKet ? 56 : baseRowH };
       });
 
@@ -5857,14 +5883,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
             const midY = curY + (rh / 2) + 5;
 
             if (cIdx === 8) {
-              ctx.fillStyle = rm.st === "SUKSES" ? "#C9F2D4" : rm.st === "PENDING" ? "#FFF3A6" : (rm.st === "CANCEL" || rm.st === "BATAL") ? "#FFC9C9" : "#FFE3C2";
+              ctx.fillStyle = rm.st === "SUKSES" ? "#C9F2D4" : rm.st === "PENDING" ? "#FFF3A6" : (rm.st === "CANCEL" || rm.st === "BATAL" || rm.st === "DIBATALKAN" || rm.st === "CANCELLED") ? "#FFC9C9" : "#FFE3C2";
               ctx.fillRect(cx + 4, curY + 4, c.w - 8, rh - 8);
               ctx.font = "900 12px Inter, sans-serif";
               ctx.fillStyle = rm.st === "SUKSES"
                 ? "#16A34A"
                 : rm.st === "PENDING"
                 ? "#D97706"
-                : (rm.st === "CANCEL" || rm.st === "BATAL")
+                : (rm.st === "CANCEL" || rm.st === "BATAL" || rm.st === "DIBATALKAN" || rm.st === "CANCELLED")
                 ? "#DC2626"
                 : "#2563EB";
               ctx.textAlign = "center";
@@ -6231,7 +6257,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     // Terapkan snapshot server sebagai pengganti UTUH data lokal (replace).
     // Mengembalikan true bila ada perubahan apa pun dibanding data sebelumnya.
-    function applyServerSnapshot(data, tersaring) {
+    function applyServerSnapshot(data, tersaring, mulaiMs) {
       if (tersaring && state.activeShop) {
         // Ganti akun di HP yang sama: sisa lokal akun lain tidak boleh
         // ikut terbawa grace period snapshot tersaring.
@@ -6351,6 +6377,13 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         }
       }
 
+      /* v37: bukti hanya untuk daftar yang diterapkan (keys bukan
+         null); daftar absen/kosong-diabaikan bukan bukti. */
+      buktiSnapshotTerakhir = {
+        paket: serverPaketKeysSync !== null,
+        jemput: serverJemputKeysSync !== null,
+        mulaiMs: Number(mulaiMs) || Date.now()
+      };
       const newSignature = computeDbSignature(db);
       lastSyncedDbSignature = newSignature;
       // Label belum-terkirim berubah (outbox terbuang/baris pulih) wajib
@@ -6360,17 +6393,27 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function finishSyncSuccess(hasChanged, silent) {
       sembunyiLoadingSyncPortal();
-      /* v36: snapshot baru saja membuktikan item outbox yang tersisa
-         tidak ada di server (yang ada sudah dibuang
-         bersihkanOutboxTerkonfirmasi); tandai agar gerbang replay
-         mengizinkan kirim ulang item yang pernah gagal. */
+      /* v37: tandai HANYA item yang jenis daftarnya benar-benar ada
+         di snapshot terakhir DAN percobaan terakhirnya sebelum
+         request sync itu berangkat. Snapshot parsial/kosong-
+         diabaikan dan attempt di tengah sync tidak jadi bukti
+         (respons hilang + master edit bisa tertimpa replay). */
       try {
-        const _listBukti = muatOutbox();
-        let _berubahBukti = false;
-        _listBukti.forEach(x => {
-          if (outboxMilikSaya(x)) { x._terbuktiTidakAdaMs = Date.now(); _berubahBukti = true; }
-        });
-        if (_berubahBukti) simpanOutboxList(_listBukti);
+        const _bukti = buktiSnapshotTerakhir;
+        if (_bukti) {
+          const _listBukti = muatOutbox();
+          let _berubahBukti = false;
+          _listBukti.forEach(x => {
+            const _jenisTerbukti = x.kind === "paket" ? _bukti.paket
+              : x.kind === "jemput" ? _bukti.jemput : false;
+            if (_jenisTerbukti && outboxMilikSaya(x) &&
+                (Number(x.lastTryAt) || 0) < _bukti.mulaiMs &&
+                (Number(x._terbuktiTidakAdaMs) || 0) < _bukti.mulaiMs) {
+              x._terbuktiTidakAdaMs = _bukti.mulaiMs; _berubahBukti = true;
+            }
+          });
+          if (_berubahBukti) simpanOutboxList(_listBukti);
+        }
       } catch (e) {}
       try { prosesOutbox(false); } catch (e) {}
       const wasFirstDownload = !firstDownloadDone;
@@ -6436,6 +6479,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
          akun A yang selesai sesudah logout/ganti akun B tidak boleh
          menimpa db B (applyServerSnapshot memakai state aktif). */
       const reqEpoch = sesiEpochPortal;
+      const reqMulaiMs = Date.now(); /* v37: batas bukti replay */
       const reqOlshopId = String(state.activeOlshopId || "");
       const syncBody = new URLSearchParams();
       syncBody.append("action", "getInitData");
@@ -6455,7 +6499,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
               String(state.activeOlshopId || "") !== reqOlshopId) return;
           if (tanganiKodeAuthPortal(res)) return;
           if (res && res.status === "success" && res.data && (Array.isArray(res.data.packages) || Array.isArray(res.data.jemputan))) {
-            finishSyncSuccess(applyServerSnapshot(res.data, !!authToken), silent);
+            finishSyncSuccess(applyServerSnapshot(res.data, !!authToken, reqMulaiMs), silent);
           } else {
             finishSyncFailure(silent);
           }
