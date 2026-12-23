@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v41-20261223">
+  <meta name="portal-versi" content="v42-20261224">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -4577,6 +4577,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           <button type="button" onclick="openMapModal('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=lacak alt=> Lacak Paket</button>
           <button type="button" class="wa-cs" onclick="chatWaCsPaket('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=wa alt=> WA CS</button>
           <button type="button" class="wa-kurir" onclick="chatWaKurirPaket('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=wa alt=> WA Kurir</button>
+          <button type="button" class="print-label" onclick="bukaPrintPaket('${esc(pkg.packageId)}')" style="background:#f97316;color:#fff">PRINT</button>
         </div></div>`;
       }).join("");
 
@@ -7177,6 +7178,294 @@ document.addEventListener('click', function (e) {
     }
   });
   window.__pmNavEntries = entries; // untuk uji DOM
+})();
+</script>
+<script id="print-label-58mm-20261224">
+/* PRINT label 58mm: pratinjau canvas 384px (area cetak 48mm @203dpi),
+   jalur utama Web Bluetooth ESC/POS raster, cadangan share/unduh PDF 58mm. */
+(function () {
+  var LEBAR = 384;
+  var CODE39 = {
+    '0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw',
+    '5':'wnnwwnnnn','6':'nnwwwnnnn','7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn',
+    'A':'wnnnnwnnw','B':'nnwnnwnnw','C':'wnwnnwnnn','D':'nnnnwwnnw','E':'wnnnwwnnn',
+    'F':'nnwnwwnnn','G':'nnnnnwwnw','H':'wnnnnwwnn','I':'nnwnnwwnn','J':'nnnnwwwnn',
+    'K':'wnnnnnnww','L':'nnwnnnnww','M':'wnwnnnnwn','N':'nnnnwnnww','O':'wnnnwnnwn',
+    'P':'nnwnwnnwn','Q':'nnnnnnwww','R':'wnnnnnwwn','S':'nnwnnnwwn','T':'nnnnwnwwn',
+    'U':'wwnnnnnnw','V':'nwwnnnnnw','W':'wwwnnnnnn','X':'nwnnwnnnw','Y':'wwnnwnnnn',
+    'Z':'nwwnwnnnn','-':'nwnnnnwnw','.':'wwnnnnwnn',' ':'nwwnnnwnn','*':'nwnnwnwnn'
+  };
+  var paketPrint = null, canvasPrint = null, charPrinter = null, devicePrinter = null;
+
+  function teksBersih(v, fallback) {
+    var t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    return t || (fallback || '-');
+  }
+  function dataLabel(pkg) {
+    var profile = findCourierProfile(pkg.kurirId) || findCourierProfile(pkg.kurirEmail) ||
+      findCourierProfile(pkg.kurirEmailAsli) || findCourierProfile(pkg.kurirNama);
+    var ongkir = (uangAngka(ongkirPaketAngka(pkg)) || 0) + (uangAngka(pkg.tambahanOngkir) || 0);
+    return {
+      resi: teksBersih(pkg.packageId),
+      olshop: teksBersih(pkg.olshopName || pkg.namaOlshop || state.activeShop),
+      kurir: teksBersih((profile && profile.nama) || pkg.kurirNama ||
+        String(pkg.kurirId || '').split('@')[0]),
+      tanggal: formatWaDateOnlyIndo(pkg.tanggalMulai || pkg.dateString || ''),
+      penerima: teksBersih(pkg.customerName),
+      hp: formatDisplayIndoPhone(pkg.customerPhone) || teksBersih(pkg.customerPhone),
+      alamat: teksBersih(pkg.address) + (pkg.areaAntar ? ', ' + pkg.areaAntar : ''),
+      harga: uangAngka(pkg.hargaPaket) || 0,
+      ongkir: ongkir,
+      total: uangAngka(totalTagihanPaket(pkg)) || 0,
+      metode: teksBersih(metodeBayarLabel(pkg) || pkg.metodeBayar || 'CASH')
+    };
+  }
+  function bungkus(ctx, teks, maksLebar) {
+    var kata = String(teks || '').split(/\s+/), baris = [], kini = '';
+    kata.forEach(function (k) {
+      while (ctx.measureText(k).width > maksLebar && k.length > 1) {
+        var potong = k.length - 1;
+        while (potong > 1 && ctx.measureText(k.slice(0, potong)).width > maksLebar) potong--;
+        if (kini) { baris.push(kini); kini = ''; }
+        baris.push(k.slice(0, potong)); k = k.slice(potong);
+      }
+      var calon = kini ? kini + ' ' + k : k;
+      if (ctx.measureText(calon).width <= maksLebar) kini = calon;
+      else { if (kini) baris.push(kini); kini = k; }
+    });
+    if (kini) baris.push(kini);
+    return baris.length ? baris : ['-'];
+  }
+  function gambarBarcode(ctx, resi, y) {
+    var isi = '*' + String(resi || '').toUpperCase().replace(/[^0-9A-Z\-. ]/g, '-') + '*';
+    var unit = 0;
+    isi.split('').forEach(function (c) {
+      (CODE39[c] || CODE39['-']).split('').forEach(function (b) { unit += b === 'w' ? 3 : 1; });
+      unit += 1;
+    });
+    var skala = Math.max(1, Math.floor(340 / unit));
+    var x = Math.floor((LEBAR - unit * skala) / 2);
+    ctx.fillStyle = '#000';
+    isi.split('').forEach(function (c) {
+      (CODE39[c] || CODE39['-']).split('').forEach(function (b, i) {
+        var w = (b === 'w' ? 3 : 1) * skala;
+        if (i % 2 === 0) ctx.fillRect(x, y, w, 72);
+        x += w;
+      });
+      x += skala;
+    });
+    return 72;
+  }
+  function renderLabel(pkg) {
+    var d = dataLabel(pkg);
+    var ukur = document.createElement('canvas').getContext('2d');
+    var blok = [];
+    function tambah(teks, font, tinggi, rata) {
+      ukur.font = font;
+      bungkus(ukur, teks, LEBAR - 16).forEach(function (b) {
+        blok.push({ teks: b, font: font, tinggi: tinggi, rata: rata || 'left' });
+      });
+    }
+    function garis(dash) { blok.push({ garis: true, dash: !!dash, tinggi: 14 }); }
+    tambah('EXCEED EXPRESS', '900 40px Arial, sans-serif', 44, 'center');
+    tambah('Kurir Jayapura - COD', '400 24px Arial, sans-serif', 28, 'center');
+    garis(false);
+    tambah(d.resi, '900 32px Arial, sans-serif', 38, 'center');
+    blok.push({ barcode: d.resi, tinggi: 82 });
+    garis(true);
+    tambah('Olshop : ' + d.olshop, '400 25px Arial, sans-serif', 30);
+    tambah('Kurir  : ' + d.kurir, '400 25px Arial, sans-serif', 30);
+    tambah('Tanggal: ' + d.tanggal, '400 25px Arial, sans-serif', 30);
+    garis(true);
+    tambah('PENERIMA:', '900 27px Arial, sans-serif', 32);
+    tambah(d.penerima, '900 36px Arial, sans-serif', 40);
+    tambah(d.hp, '900 34px Arial, sans-serif', 40);
+    tambah(d.alamat, '400 26px Arial, sans-serif', 31);
+    garis(true);
+    blok.push({ kiri: 'Harga', kanan: rupiah(d.harga), font: '400 26px Arial, sans-serif', tinggi: 31 });
+    blok.push({ kiri: 'Ongkir', kanan: rupiah(d.ongkir), font: '400 26px Arial, sans-serif', tinggi: 31 });
+    garis(true);
+    blok.push({ kiri: 'TOTAL COD', kanan: rupiah(d.total), font: '900 32px Arial, sans-serif', tinggi: 38 });
+    tambah('Metode: ' + d.metode, '900 25px Arial, sans-serif', 30);
+    garis(false);
+    tambah('Terima kasih', '400 24px Arial, sans-serif', 28, 'center');
+    tambah('WA 0821-5006-669', '900 28px Arial, sans-serif', 34, 'center');
+
+    var tinggi = blok.reduce(function (a, b) { return a + b.tinggi; }, 24);
+    var canvas = document.createElement('canvas');
+    canvas.width = LEBAR; canvas.height = tinggi;
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, LEBAR, tinggi);
+    ctx.fillStyle = '#000'; ctx.textBaseline = 'top';
+    var y = 10;
+    blok.forEach(function (b) {
+      if (b.garis) {
+        ctx.save(); ctx.strokeStyle = '#000'; ctx.lineWidth = b.dash ? 2 : 4;
+        if (b.dash) ctx.setLineDash([8, 6]);
+        ctx.beginPath(); ctx.moveTo(4, y + 6); ctx.lineTo(LEBAR - 4, y + 6); ctx.stroke(); ctx.restore();
+      } else if (b.barcode) {
+        gambarBarcode(ctx, b.barcode, y + 4);
+      } else if (b.kiri) {
+        ctx.font = b.font; ctx.textAlign = 'left'; ctx.fillText(b.kiri, 8, y);
+        ctx.textAlign = 'right'; ctx.fillText(b.kanan, LEBAR - 8, y);
+      } else {
+        ctx.font = b.font; ctx.textAlign = b.rata;
+        ctx.fillText(b.teks, b.rata === 'center' ? LEBAR / 2 : 8, y);
+      }
+      y += b.tinggi;
+    });
+    return { canvas: canvas, data: d };
+  }
+  function statusPrint(teks, warna) {
+    var el = document.getElementById('printStatus58');
+    if (el) { el.textContent = teks; el.style.color = warna || '#334155'; }
+  }
+  function bukaPrintPaket(pkgId) {
+    var pkg = (db.packages || []).find(function (p) {
+      return String(p.packageId || '').trim() === String(pkgId || '').trim();
+    });
+    if (!pkg) { showToast('⚠️ Paket tidak ditemukan untuk print!', '#DC2626'); return; }
+    paketPrint = pkg;
+    var hasil = renderLabel(pkg);
+    canvasPrint = hasil.canvas;
+    var lama = document.getElementById('printModal58');
+    if (lama) lama.remove();
+    var ov = document.createElement('div');
+    ov.id = 'printModal58';
+    ov.setAttribute('style', 'position:fixed;inset:0;z-index:99998;background:rgba(2,12,27,.72);display:flex;align-items:flex-end;justify-content:center;font-family:inherit');
+    ov.innerHTML =
+      '<div style="background:#fff;width:100%;max-width:480px;max-height:94vh;overflow:auto;border-radius:22px 22px 0 0;padding:18px 16px calc(16px + env(safe-area-inset-bottom))">' +
+      '<div style="font-size:18px;font-weight:900;color:#0b2a5b;text-align:center">Pratinjau Label 58mm</div>' +
+      '<div style="font-size:12px;color:#64748b;text-align:center;margin:4px 0 12px">Kertas 58mm • area cetak 48mm / 384 piksel</div>' +
+      '<img id="printPreview58" alt="Pratinjau label" style="display:block;width:min(300px,86vw);margin:0 auto;border:1px solid #cbd5e1;background:#fff">' +
+      '<div id="printStatus58" style="font-size:13px;font-weight:700;text-align:center;margin:12px 0;color:#334155">Pilih CETAK LABEL untuk printer Bluetooth BLE, atau Bagikan PDF untuk aplikasi printer lain.</div>' +
+      '<button type="button" id="printBluetooth58" style="width:100%;border:0;border-radius:16px;padding:16px;margin-bottom:10px;background:#f97316;color:#fff;font-size:17px;font-weight:900;cursor:pointer">CETAK LABEL</button>' +
+      '<button type="button" id="printPdf58" style="width:100%;border:0;border-radius:16px;padding:14px;margin-bottom:10px;background:#0b2a5b;color:#fff;font-size:15px;font-weight:900;cursor:pointer">Bagikan / Unduh PDF 58mm</button>' +
+      '<button type="button" id="printTutup58" style="width:100%;border:0;border-radius:16px;padding:13px;background:#eef2f7;color:#0b2a5b;font-size:15px;font-weight:800;cursor:pointer">Tutup</button></div>';
+    document.body.appendChild(ov);
+    document.getElementById('printPreview58').src = canvasPrint.toDataURL('image/png');
+    document.getElementById('printBluetooth58').onclick = cetakBluetooth;
+    document.getElementById('printPdf58').onclick = bagikanPdf;
+    document.getElementById('printTutup58').onclick = function () { ov.remove(); };
+    ov.addEventListener('click', function (e) { if (e.target === ov) ov.remove(); });
+  }
+  function bytesEscPos(canvas) {
+    var ctx = canvas.getContext('2d');
+    var img = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    var bytePerBaris = canvas.width / 8;
+    var keluar = [0x1b, 0x40];
+    for (var y0 = 0; y0 < canvas.height; y0 += 128) {
+      var h = Math.min(128, canvas.height - y0);
+      keluar.push(0x1d, 0x76, 0x30, 0x00, bytePerBaris & 0xff, bytePerBaris >> 8, h & 0xff, h >> 8);
+      for (var y = y0; y < y0 + h; y++) {
+        for (var xb = 0; xb < bytePerBaris; xb++) {
+          var byte = 0;
+          for (var bit = 0; bit < 8; bit++) {
+            var idx = (y * canvas.width + xb * 8 + bit) * 4;
+            var gelap = img[idx] * 0.299 + img[idx + 1] * 0.587 + img[idx + 2] * 0.114 < 160;
+            if (gelap) byte |= 0x80 >> bit;
+          }
+          keluar.push(byte);
+        }
+      }
+    }
+    keluar.push(0x1b, 0x64, 0x04, 0x1d, 0x56, 0x00);
+    return new Uint8Array(keluar);
+  }
+  async function cariKarakteristik(server) {
+    var services = await server.getPrimaryServices();
+    for (var i = 0; i < services.length; i++) {
+      var chars = await services[i].getCharacteristics();
+      for (var j = 0; j < chars.length; j++) {
+        if (chars[j].properties.write || chars[j].properties.writeWithoutResponse) return chars[j];
+      }
+    }
+    return null;
+  }
+  async function cetakBluetooth() {
+    if (!canvasPrint) return;
+    if (!navigator.bluetooth) {
+      statusPrint('Browser ini tidak mendukung Web Bluetooth. Pakai Chrome Android, atau Bagikan PDF ke aplikasi printer.', '#DC2626');
+      return;
+    }
+    try {
+      if (!charPrinter || !devicePrinter || !devicePrinter.gatt.connected) {
+        statusPrint('Pilih printer mini Bluetooth BLE…');
+        devicePrinter = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: [
+            '000018f0-0000-1000-8000-00805f9b34fb',
+            '0000ff00-0000-1000-8000-00805f9b34fb',
+            '0000ffe0-0000-1000-8000-00805f9b34fb',
+            '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+            'e7810a71-73ae-499d-8c15-faa9aef0c3f2'
+          ]
+        });
+        var server = await devicePrinter.gatt.connect();
+        charPrinter = await cariKarakteristik(server);
+        if (!charPrinter) throw new Error('Karakteristik tulis printer tidak ditemukan. Printer ini mungkin Bluetooth Classic saja; pakai Bagikan PDF.');
+      }
+      statusPrint('Mengirim label ke printer…');
+      var data = bytesEscPos(canvasPrint);
+      for (var i = 0; i < data.length; i += 100) {
+        var potong = data.slice(i, i + 100);
+        if (charPrinter.properties.writeWithoutResponse && charPrinter.writeValueWithoutResponse)
+          await charPrinter.writeValueWithoutResponse(potong);
+        else await charPrinter.writeValue(potong);
+        await new Promise(function (r) { setTimeout(r, 12); });
+      }
+      statusPrint('Label terkirim ke printer. Cek hasil cetaknya.', '#14803d');
+    } catch (e) {
+      charPrinter = null;
+      statusPrint('Gagal cetak Bluetooth: ' + (e && e.message ? e.message : e) +
+        ' Bila printer Bluetooth Classic, pakai Bagikan PDF.', '#DC2626');
+    }
+  }
+  function buatPdf58(canvas) {
+    var jpeg = atob(canvas.toDataURL('image/jpeg', 0.92).split(',')[1]);
+    var lebarPt = 58 * 72 / 25.4;
+    var tinggiPt = lebarPt * canvas.height / canvas.width;
+    var objek = [];
+    objek[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objek[2] = '<< /Type /Pages /Kids [3 0 R] /Count 1 >>';
+    objek[3] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + lebarPt.toFixed(2) + ' ' +
+      tinggiPt.toFixed(2) + '] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>';
+    objek[4] = '<< /Type /XObject /Subtype /Image /Width ' + canvas.width + ' /Height ' + canvas.height +
+      ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpeg.length + ' >>\nstream\n' +
+      jpeg + '\nendstream';
+    var isi = 'q ' + lebarPt.toFixed(2) + ' 0 0 ' + tinggiPt.toFixed(2) + ' 0 0 cm /Im1 Do Q';
+    objek[5] = '<< /Length ' + isi.length + ' >>\nstream\n' + isi + '\nendstream';
+    var pdf = '%PDF-1.4\n', offset = [0];
+    for (var i = 1; i <= 5; i++) { offset[i] = pdf.length; pdf += i + ' 0 obj\n' + objek[i] + '\nendobj\n'; }
+    var xref = pdf.length;
+    pdf += 'xref\n0 6\n0000000000 65535 f \n';
+    for (var j = 1; j <= 5; j++) pdf += String(offset[j]).padStart(10, '0') + ' 00000 n \n';
+    pdf += 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF';
+    var bytes = new Uint8Array(pdf.length);
+    for (var k = 0; k < pdf.length; k++) bytes[k] = pdf.charCodeAt(k) & 0xff;
+    return new Blob([bytes], { type: 'application/pdf' });
+  }
+  async function bagikanPdf() {
+    if (!canvasPrint || !paketPrint) return;
+    var nama = 'Label-' + String(paketPrint.packageId || 'paket').replace(/[^A-Za-z0-9-]/g, '') + '-58mm.pdf';
+    var file = new File([buatPdf58(canvasPrint)], nama, { type: 'application/pdf' });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: nama });
+        statusPrint('PDF label dibagikan. Pilih aplikasi printer dan ukuran 58mm.', '#14803d');
+        return;
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+    }
+    var url = URL.createObjectURL(file);
+    var a = document.createElement('a');
+    a.href = url; a.download = nama; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+    statusPrint('PDF 58mm diunduh. Buka di aplikasi printer Bluetooth Classic.', '#14803d');
+  }
+  window.bukaPrintPaket = bukaPrintPaket;
+  window.__printUji58 = { renderLabel: renderLabel, bytesEscPos: bytesEscPos, buatPdf58: buatPdf58, dataLabel: dataLabel };
 })();
 </script>
 </body>
