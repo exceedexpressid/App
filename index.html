@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v40-20261223">
+  <meta name="portal-versi" content="v41-20261223">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -3387,7 +3387,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function chatWaCustomer(pkgId) {
       const payload = buildWaChatPayload(pkgId);
-      if (!payload) return;
+      if (!payload) {
+        if (!(db.packages || []).some(p => String(p.packageId || "").trim() === String(pkgId || "").trim()))
+          showToast("⚠️ Paket tidak ditemukan untuk chat customer!", "#DC2626");
+        return;
+      }
+      bukaChatWaOtomatis(payload.rawPhone, payload.msg,
+        "⚠️ Nomor HP customer tidak valid (wajib 08, minimal 10 digit)!");
+      return;
       pendingWaPayload = payload;
 
       const modal = document.getElementById("waChoiceModal");
@@ -3455,7 +3462,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const waUrl = "https://wa.me/" + payload.rawPhone + "?text=" + encodeURIComponent(payload.msg);
 
       if (mode === "web_direct") {
-        openWhatsAppUrlSafely(waUrl);
+        window.location.href = waUrl;
         return;
       }
 
@@ -3503,7 +3510,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         } catch (err) {
           if (err && err.name === "AbortError") return;
         }
-        openWhatsAppUrlSafely(waUrl);
+        window.location.href = waUrl;
       }
     }
 
@@ -3763,6 +3770,10 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     }
 
     function handleZonaSelect(zid) {
+      if (String(zid || "").trim().toUpperCase() === "TRF008") {
+        state.inputDraft.zonaId = ""; state.inputDraft.ongkirDasarStr = "";
+        scheduleLiveFormRefresh(); return;
+      }
       state.inputDraft.zonaId = zid;
       /* audit v35: TRF008 sintetis hanya ada di getVisibleZonas bila
          db.zonas tidak memuatnya; cari di sana juga, kalau tidak
@@ -4048,6 +4059,8 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       else if (!getValidCourierAreas().some(k => String(k.area).trim() === String(d.areaName).trim()))
         kurang.push("Area pengantaran tidak ada kurirnya (pilih ulang)");
       if (!String(d.zonaId || "").trim()) kurang.push("Zona tarif");
+      else if (String(d.zonaId).trim().toUpperCase() === "TRF008")
+        kurang.push("Zona tarif (pilih ulang)");
       else if (!getVisibleZonas().some(z => String(z.id || "").trim().toUpperCase() ===
                  String(d.zonaId).trim().toUpperCase()))
         kurang.push("Zona tarif tidak dikenal (pilih ulang)");
@@ -4538,7 +4551,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         const isCair = statusPencairanCair(pkg);
         const ketClean = cleanKeterangan(pkg.keterangan);
         const hasPhoto = hasPackagePhotoAvailable(pkg);
-        const profile = findCourierProfile(pkg.kurirId || pkg.kurirEmail || "") || findCourierProfile(pkg.kurirNama || "");
+        const profile = findCourierProfile(pkg.kurirId) || findCourierProfile(pkg.kurirEmail) || findCourierProfile(pkg.kurirEmailAsli) || findCourierProfile(pkg.kurirNama);
         const kurirNama = (profile && profile.nama) || pkg.kurirNama || String(pkg.kurirId || "-").split("@")[0];
         const kurirArea = (profile && profile.area) || "";
         const kurirHp = profile ? formatDisplayIndoPhone(profile.phone || profile.noHp || profile.telp || "") : "";
@@ -4677,16 +4690,21 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       };
     }
 
-    function openWhatsAppToCourier(phoneWa, courierName, idJemput) {
-      const cleanWa = formatIndoWaPhone(phoneWa);
-      if (!nomorWaValidJs(phoneWa)) {
-        showToast("⚠️ Nomor WA kurir belum terdaftar / tidak valid!", "#DC2626");
-        return;
+    function bukaChatWaOtomatis(phone, msg, labelError) {
+      const cleanWa = formatIndoWaPhone(phone);
+      if (!nomorWaValidJs(phone) || !cleanWa) {
+        showToast(labelError || "⚠️ Nomor WA tujuan belum terdaftar / tidak valid!", "#DC2626");
+        return false;
       }
+      window.location.href = "https://wa.me/" + cleanWa + "?text=" + encodeURIComponent(msg || "");
+      return true;
+    }
+
+    function openWhatsAppToCourier(phoneWa, courierName, idJemput) {
       const shop = state.activeShop || "Mitra Olshop";
       const lokasi = state.pickupDraft.lokasi || state.activeShopLokasi || "-";
       const msg = `Halo Kurir *${courierName || "Exceed Express"}*, saya dari Olshop *${shop}* (${idJemput || "Jemput Paket"}).\nLokasi jemput: ${lokasi}.\nDitunggu penjemputannya ya, terima kasih! 🙏`;
-      pilihWaApp(cleanWa, msg, "WA Kurir " + (courierName || ""));
+      bukaChatWaOtomatis(phoneWa, msg, "⚠️ Nomor WA kurir belum terdaftar / tidak valid!");
     }
 
     function callCourierPhone(phoneDisplay) {
@@ -4801,17 +4819,15 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     function chatWaCsPaket(pkgId) {
       const pkg = (db.packages || []).find(p => String(p.packageId || "").trim() === String(pkgId || "").trim());
       const msg = "Halo CS Exceed Express, saya mitra " + (state.activeShop || "") + " (" + (state.activeOlshopId || "") + "). Mau tanya paket " + pkgId + (pkg ? " penerima " + (pkg.customerName || "") + " (" + (pkg.areaAntar || pkg.address || "") + "), status " + (pkg.status || "") : "") + ".";
-      pilihWaApp("628215006669", msg, "WA CS Exceed Express");
+      bukaChatWaOtomatis("628215006669", msg, "⚠️ Nomor WA CS Exceed Express tidak valid!");
     }
     function chatWaKurirPaket(pkgId) {
       const pkg = (db.packages || []).find(p => String(p.packageId || "").trim() === String(pkgId || "").trim());
-      const profile = pkg ? (findCourierProfile(pkg.kurirId || pkg.kurirEmail || "") || findCourierProfile(pkg.kurirNama || "")) : null;
-      const phone = profile ? (profile.phone || profile.noHp || profile.telp || "") : "";
-      const cleanWa = formatIndoWaPhone(phone);
-      if (!nomorWaValidJs(phone)) { showToast("⚠️ Nomor WA kurir belum terdaftar / tidak valid di data sheet!", "#DC2626"); return; }
-      const nama = profile.nama || (pkg && pkg.kurirNama) || "Kurir Exceed";
+      const profile = pkg ? (findCourierProfile(pkg.kurirId) || findCourierProfile(pkg.kurirEmail) || findCourierProfile(pkg.kurirEmailAsli) || findCourierProfile(pkg.kurirNama)) : null;
+      const phone = (profile && (profile.phone || profile.noHp || profile.telp)) || (pkg && (pkg.kurirPhone || pkg.noHpKurir || pkg.hpKurir)) || "";
+      const nama = (profile && profile.nama) || (pkg && pkg.kurirNama) || "Kurir Exceed";
       const msg = "Halo Kak " + nama + ", saya mitra " + (state.activeShop || "") + " (" + (state.activeOlshopId || "") + "). Paket " + pkgId + (pkg ? " penerima " + (pkg.customerName || "") + ", alamat " + (pkg.address || "") + ", status " + (pkg.status || "") : "") + ".";
-      pilihWaApp(cleanWa, msg, "WA Kurir " + nama);
+      bukaChatWaOtomatis(phone, msg, "⚠️ Nomor WA kurir belum terdaftar / tidak valid di data sheet!");
     }
 
     function renderApp(shake = false) {
@@ -4903,7 +4919,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         ensureDraftPackageMeta();
         const d = state.inputDraft;
         const validAreas = getValidCourierAreas();
-        const visibleZonas = getVisibleZonas();
+        const visibleZonas = getVisibleZonas().filter(z =>
+          String(z.id || "").trim().toUpperCase() !== "TRF008" && (uangAngka(z.harga) || 0) > 0);
+        if (String(d.zonaId || "").trim().toUpperCase() === "TRF008") {
+          d.zonaId = ""; d.ongkirDasarStr = "";
+        }
         const h = Number((d.hargaStr || "0").replace(/\./g, "")) || 0;
         const o = Number((d.ongkirDasarStr || "0").replace(/\./g, "")) || 0;
         const v = Number((d.volStr || "0").replace(/\./g, "")) || 0;
@@ -4941,7 +4961,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
               <label>Zona Tarif* (Otomatis Isi Ongkir Dasar)</label>
               <select onchange="handleZonaSelect(this.value)" required>
                 <option value="">-- Pilih Zona Tarif --</option>
-                ${visibleZonas.map(z => `<option value="${esc(z.id)}" ${d.zonaId === z.id ? 'selected' : ''}>${rupiah(z.harga)}${z.nama ? " — " + esc(z.nama) : ""} (${esc(z.id)})</option>`).join("")}
+                ${visibleZonas.map(z => `<option value="${esc(z.id)}" ${d.zonaId === z.id ? 'selected' : ''}>${rupiah(z.harga)}</option>`).join("")}
               </select>
               <div class="cols3">
                 <div><label>Harga Brg*</label><input type="text" inputmode="numeric" value="${esc(d.hargaStr || '0')}" oninput="handleRupiahInput(this, 'hargaStr')" placeholder="0"></div>
@@ -5493,7 +5513,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         : `${latFixed}, ${lngFixed} (${parsedCoords.areaLabel || p.areaAntar || "Area Kurir"})`;
 
       const waktuUpdateStr = (latestInfo && latestInfo.formattedTime) || formatDisplayDateTimeIndo(p.tanggalSelesai || p.tanggalMulai || p.dateString || "");
-      const kurirProfile = findCourierProfile(p.kurirId) || findCourierProfile(p.kurirNama);
+      const kurirProfile = findCourierProfile(p.kurirId) || findCourierProfile(p.kurirEmail) || findCourierProfile(p.kurirEmailAsli) || findCourierProfile(p.kurirNama);
       const kurirLabel = (kurirProfile && kurirProfile.nama) || p.kurirNama || (p.kurirId ? String(p.kurirId).split("@")[0] : "Kurir Exceed");
       const kurirPhoneDisp = kurirProfile && kurirProfile.phone ? formatDisplayIndoPhone(kurirProfile.phone) : "";
       const kurirPhoneWa = kurirProfile && kurirProfile.phone ? formatIndoWaPhone(kurirProfile.phone) : "";
@@ -6988,7 +7008,7 @@ document.addEventListener('click', function (e) {
     var phone = u.pathname.replace(/[^0-9]/g, '');
     if (!phone) return;
     e.preventDefault();
-    pilihWaApp(phone, u.searchParams.get('text') || '', 'CS Exceed Express');
+    window.location.href = a.getAttribute('href');
   } catch (err) {}
 }, true);
 </script>
