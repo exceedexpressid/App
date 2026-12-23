@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v39-20261223">
+  <meta name="portal-versi" content="v40-20261223">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -1127,6 +1127,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
     let outboxSedangProses = false;
     let sharedDbStorageError = false;
     let duplikatPaketTerkonfirmasi = "";
+    let _confirmDuplicateBerikut = "";
     let duplikatJemputTerkonfirmasi = "";
 
     function simpanTokenPortal(token, exp, expWit, sub) {
@@ -2288,7 +2289,52 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       }
       return dariCache();
     }
+    /* v40: dHash visual foto untuk klaim anti-dobel server. */
+    function hitungFotoHashVisualPortal(dataUrl) {
+      return new Promise(resolve => {
+        if (!dataUrl || typeof document === "undefined") { resolve(""); return; }
+        let selesai = false;
+        const img = new Image();
+        const timer = setTimeout(() => { if (!selesai) { selesai = true; resolve(""); } }, 4000);
+        img.onload = () => {
+          if (selesai) return; selesai = true; clearTimeout(timer);
+          try {
+            const kanvas = document.createElement("canvas");
+            kanvas.width = 9; kanvas.height = 8;
+            const ctx = kanvas.getContext("2d", { willReadFrequently: true });
+            ctx.drawImage(img, 0, 0, 9, 8);
+            const px = ctx.getImageData(0, 0, 9, 8).data;
+            const abu = [];
+            for (let i = 0; i < 72; i++)
+              abu.push(px[i*4]*0.299 + px[i*4+1]*0.587 + px[i*4+2]*0.114);
+            let hex = "";
+            for (let y = 0; y < 8; y++) {
+              let nibble = 0;
+              for (let x = 0; x < 8; x++) {
+                nibble = (nibble << 1) | (abu[y*9+x] > abu[y*9+x+1] ? 1 : 0);
+                if (x % 4 === 3) { hex += nibble.toString(16); nibble = 0; }
+              }
+            }
+            resolve(hex);
+          } catch (e) { resolve(""); }
+        };
+        img.onerror = () => { if (!selesai) { selesai = true; clearTimeout(timer); resolve(""); } };
+        img.src = dataUrl;
+      });
+    }
+    /* v40: dua tab Portal tidak boleh prosesOutbox bersamaan
+       (guard JS lama hanya per-tab). Web Lock bila tersedia. */
     async function prosesOutbox(beriToast) {
+      if (navigator.locks && navigator.locks.request) {
+        return navigator.locks.request("exceed-portal-outbox",
+          { ifAvailable: true }, async lock => {
+            if (!lock) return;
+            return prosesOutboxInti(beriToast);
+          });
+      }
+      return prosesOutboxInti(beriToast);
+    }
+    async function prosesOutboxInti(beriToast) {
       if (outboxSedangProses || !navigator.onLine || !state.isLoggedIn) return;
       const semua = muatOutbox();
       /* v35: item tanpa ID TIDAK terkirim atas nama/token login
@@ -2415,6 +2461,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
               continue;
             }
             body.set("fotoBase64", foto);
+            if (!body.get("fotoHashVisual") &&
+                typeof hitungFotoHashVisualPortal === "function") {
+              const _vh = await hitungFotoHashVisualPortal(foto);
+              if (_vh) body.set("fotoHashVisual", _vh);
+            }
           }
           tambahAuthPortal(body);
           let res = null;
@@ -2448,6 +2499,19 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           }
           // Bila hapus dari outbox gagal simpan, item tetap tercatat dan akan
           // terkirim ulang dengan id sama (server dedupe); indikator menyala.
+          if (res.duplicate === true) {
+            const resiLama = String(res.idPaket || res.packageId || "");
+            const resiLokal = String((item.payload || {}).idPaket || "");
+            if (resiLama && resiLokal &&
+                resiLama.toUpperCase() !== resiLokal.toUpperCase()) {
+              db.packages = (db.packages || []).filter(x =>
+                String(x.packageId || "").toUpperCase() !==
+                resiLokal.toUpperCase());
+              saveSharedDb();
+            }
+            if (beriToast) showToast("Paket sudah masuk sebagai " +
+              (resiLama || resiLokal) + " — tidak dibuat dobel.", "#065F46");
+          }
           simpanOutboxList(muatOutbox().filter(x => x.key !== item.key));
           terkirim++;
         }
@@ -5123,6 +5187,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         createdAt: Date.now(),
         payload: {
           action: "addPackage",
+          /* v40 anti-dobel: mutationId persisten di outbox,
+             retry memakai id sama; server klaim atomik. */
+          mutationId: "portal-" + Date.now().toString(36) + "-" +
+            Math.random().toString(36).slice(2, 12),
+          confirmDuplicate: _confirmDuplicateBerikut,
           olshopId: state.activeOlshopId,
           idPaket: newPkg.packageId,
           namaOlshop: newPkg.olshopName,
@@ -5213,6 +5282,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         showToast("⚠️ Mirip paket " + dupPaket.packageId + " hari ini (no HP, alamat & harga sama persis). Bila memang paket berbeda, ketuk tombol simpan sekali lagi.", "#92400E");
         return;
       }
+      _confirmDuplicateBerikut = dupPaket ? "1" : "";
       duplikatPaketTerkonfirmasi = "";
       submitPaketSedangProses = true;
       ensureDraftPackageMeta();
