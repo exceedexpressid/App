@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v42-20261224">
+  <meta name="portal-versi" content="v43-20261224">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -894,6 +894,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 .pv .paket .aksi button{display:flex;align-items:center;justify-content:center;gap:4px;padding:7px 2px;font-size:11px;white-space:nowrap}
 .paket-info .meta img.ikon-ai{width:16px;height:16px;vertical-align:-3px;margin-right:1px}
 .pv .paket .aksi img.ikon-ai{width:17px;height:17px}
+.pv .paket-kanan{flex:0 0 25%;width:25%;min-width:72px;max-width:92px;display:flex;flex-direction:column;gap:6px}
+.pv .paket-kanan .foto-paket{width:100%;min-width:0;max-width:none;flex:none}
+.pv .print-label{display:flex;align-items:center;justify-content:center;gap:4px;width:100%;min-height:34px;border:0;border-radius:10px;background:#f97316;color:#fff;font-size:11px;font-weight:900;letter-spacing:.4px;cursor:pointer;padding:6px 2px}
+.pv .print-label:active{transform:scale(.97)}
+.pv .print-label svg{width:15px;height:15px;flex:none}
 </style>
 </head>
 <body class="antialiased selection:bg-purple-600 selection:text-white">
@@ -4570,14 +4575,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
           <b>${rupiah(totalTagihanPaket(pkg))}</b>${metodeClean ? ` • <b>${esc(metodeBayarLabel(pkg))}</b>` : ""}<br>
           ${bawah}</div>
         </div>
-        <button type="button" class="foto-paket" onclick="openPackagePhotoById('${esc(pkg.packageId)}')" aria-label="Foto paket ${esc(pkg.packageId)}, ketuk untuk memperbesar">${hasPhoto ? `<img src="${esc(fotoUrl)}" alt="Foto Paket" loading="eager" decoding="async" data-resi="${esc(pkg.packageId)}" data-olshop="${esc(pkg.olshopName || pkg.namaOlshop || "")}" onerror="cobaFotoSintetis(this)"><span class="flabel">FOTO PAKET<br>${esc(pkg.packageId)}</span>` : `<img class=ikon-ai data-ikon=input alt=><small>FOTO PAKET<br>${esc(pkg.packageId)}</small>`}</button>
-        </div>
+        <div class="paket-kanan"><button type="button" class="foto-paket" onclick="openPackagePhotoById('${esc(pkg.packageId)}')" aria-label="Foto paket ${esc(pkg.packageId)}, ketuk untuk memperbesar">${hasPhoto ? `<img src="${esc(fotoUrl)}" alt="Foto Paket" loading="eager" decoding="async" data-resi="${esc(pkg.packageId)}" data-olshop="${esc(pkg.olshopName || pkg.namaOlshop || "")}" onerror="cobaFotoSintetis(this)"><span class="flabel">FOTO PAKET<br>${esc(pkg.packageId)}</span>` : `<img class=ikon-ai data-ikon=input alt=><small>FOTO PAKET<br>${esc(pkg.packageId)}</small>`}</button>
+        <button type="button" class="print-label" onclick="bukaPrintPaket('${esc(pkg.packageId)}')" aria-label="Print label paket ${esc(pkg.packageId)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>PRINT</button>
+        </div></div>
         <div class="aksi">
           <button type="button" onclick="openPackagePhotoById('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=foto alt=> Foto</button>
           <button type="button" onclick="openMapModal('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=lacak alt=> Lacak Paket</button>
           <button type="button" class="wa-cs" onclick="chatWaCsPaket('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=wa alt=> WA CS</button>
           <button type="button" class="wa-kurir" onclick="chatWaKurirPaket('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=wa alt=> WA Kurir</button>
-          <button type="button" class="print-label" onclick="bukaPrintPaket('${esc(pkg.packageId)}')" style="background:#f97316;color:#fff">PRINT</button>
         </div></div>`;
       }).join("");
 
@@ -7037,7 +7042,7 @@ document.addEventListener('click', function (e) {
     entries.forEach(function (e) { if (pred(e)) e.dead = true; });
   }
   function modalTerbuka(id) {
-    if (id === "waPilihanOverlay") return !!document.getElementById(id);
+    if (id === "waPilihanOverlay" || id === "printModal58") return !!document.getElementById(id);
     if (id === "rekapZoom") { var z = document.getElementById(id); return !!(z && z.classList.contains("buka")); }
     var el = document.getElementById(id);
     return !!(el && !el.classList.contains("hidden"));
@@ -7049,7 +7054,8 @@ document.addEventListener('click', function (e) {
     waChoiceModal: function () { if (window.closeWaChoiceModal) window.closeWaChoiceModal(); },
     browserDownloadModal: function () { if (window.closeBrowserDownloadModal) window.closeBrowserDownloadModal(); },
     waPilihanOverlay: function () { if (window.tutupPilihanWa) window.tutupPilihanWa(); },
-    rekapZoom: function () { if (window.tutupPerbesarRekap) window.tutupPerbesarRekap(); }
+    rekapZoom: function () { if (window.tutupPerbesarRekap) window.tutupPerbesarRekap(); },
+    printModal58: function () { var m = document.getElementById("printModal58"); if (m) m.remove(); }
   };
   function catatModal(id) {
     var top = entries[entries.length - 1];
@@ -7178,6 +7184,8 @@ document.addEventListener('click', function (e) {
     }
   });
   window.__pmNavEntries = entries; // untuk uji DOM
+  window.__pmNavCatatModal = catatModal;
+  window.__pmNavTandaiModalTutup = tandaiModalTutup;
 })();
 </script>
 <script id="print-label-58mm-20261224">
@@ -7346,8 +7354,19 @@ document.addEventListener('click', function (e) {
     document.getElementById('printPreview58').src = canvasPrint.toDataURL('image/png');
     document.getElementById('printBluetooth58').onclick = cetakBluetooth;
     document.getElementById('printPdf58').onclick = bagikanPdf;
-    document.getElementById('printTutup58').onclick = function () { ov.remove(); };
-    ov.addEventListener('click', function (e) { if (e.target === ov) ov.remove(); });
+    var tutupPrint = function () {
+      var entri = window.__pmNavEntries || [];
+      var atas = entri[entri.length - 1];
+      if (atas && atas.type === 'modal' && atas.id === 'printModal58' && !atas.dead) {
+        history.back(); // popstate menutup modal + mengonsumsi entri, tanpa dobel back
+        return;
+      }
+      ov.remove();
+      if (window.__pmNavTandaiModalTutup) window.__pmNavTandaiModalTutup('printModal58');
+    };
+    document.getElementById('printTutup58').onclick = tutupPrint;
+    ov.addEventListener('click', function (e) { if (e.target === ov) tutupPrint(); });
+    if (window.__pmNavCatatModal) window.__pmNavCatatModal('printModal58');
   }
   function bytesEscPos(canvas) {
     var ctx = canvas.getContext('2d');
