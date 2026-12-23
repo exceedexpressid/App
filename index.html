@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v43-20261224">
+  <meta name="portal-versi" content="v44-20261224">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -742,7 +742,7 @@ body{background:#dfe7f2!important;font-family:"Segoe UI",Roboto,Arial,sans-serif
 .pv .s-siap{background:#e3f0ff;color:#1d4e96}.pv .s-sukses{background:#e2f7e8;color:#14803d}.pv .s-pending{background:#fff1e6;color:#f26d21}.pv .s-cancel{background:#ffe4e4;color:#c62828}
 .pv .aksi{display:flex;gap:7px;margin-top:10px;flex-wrap:wrap}
 .pv .aksi button,.pv .aksi a{background:#eef4fc;color:#123a75;padding:8px 11px;font-size:12px;text-decoration:none;border-radius:12px;font-weight:900;display:inline-block}
-.pv .aksi .wa-cs{background:#e2f7e8;color:#14803d}.pv .aksi .wa-kurir{background:#dcf8c6;color:#075e54}
+.pv .aksi .wa-penerima{background:#e2f7e8;color:#14803d}.pv .aksi .wa-kurir{background:#dcf8c6;color:#075e54}
 .pv .calc{background:#f8fbff;border:1.5px solid #d7e9fb;border-radius:12px;padding:12px;margin-top:14px;font-size:14px;line-height:1.8}
 .pv .calc .total{font-size:17px;font-weight:900;color:#0b2a5b}
 .pv .cols3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
@@ -1037,7 +1037,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       <div class="p-3.5 border-t border-slate-800 flex gap-2.5 bg-slate-900">
         <button id="modalPhotoWaBtn" type="button" class="flex-1 py-2.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition" style="background-color:#25D366; color:#0B1222;">
           <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.711 2.598 2.668-.699c.969.54 1.847.884 2.792.884h.005c3.18 0 5.766-2.587 5.767-5.766.001-3.181-2.585-5.77-5.772-5.77zm0-1.672c4.103 0 7.439 3.336 7.44 7.438 0 4.104-3.337 7.44-7.44 7.44-1.236 0-2.438-.309-3.504-.897l-4.527 1.189 1.21-4.417c-.672-1.121-1.026-2.399-1.026-3.715 0-4.102 3.337-7.438 7.447-7.438z"/></svg>
-          <span>Chat WA Customer</span>
+          <span>Chat WA Penerima</span>
         </button>
         <button id="modalPhotoSaveBtn" type="button" onclick="saveCurrentPreviewImage()" class="hidden flex-1 py-2.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition" style="background-color:#0284C7; color:#FFFFFF;">
           <span><img class=ikon-ai data-ikon=download alt=></span>
@@ -3355,7 +3355,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       if (!pkg) return null;
       const rawPhone = formatIndoWaPhone(pkg.customerPhone);
       if (!nomorWaValidJs(pkg.customerPhone)) {
-        showToast("⚠️ Nomor HP customer tidak valid (wajib 08, minimal 10 digit)!", "#DC2626");
+        showToast("⚠️ Nomor HP penerima tidak valid (wajib 08, minimal 10 digit)!", "#DC2626");
         return null;
       }
 
@@ -3394,11 +3394,11 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
       const payload = buildWaChatPayload(pkgId);
       if (!payload) {
         if (!(db.packages || []).some(p => String(p.packageId || "").trim() === String(pkgId || "").trim()))
-          showToast("⚠️ Paket tidak ditemukan untuk chat customer!", "#DC2626");
+          showToast("⚠️ Paket tidak ditemukan untuk chat penerima!", "#DC2626");
         return;
       }
       bukaChatWaOtomatis(payload.rawPhone, payload.msg,
-        "⚠️ Nomor HP customer tidak valid (wajib 08, minimal 10 digit)!");
+        "⚠️ Nomor HP penerima tidak valid (wajib 08, minimal 10 digit)!");
       return;
       pendingWaPayload = payload;
 
@@ -4581,7 +4581,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
         <div class="aksi">
           <button type="button" onclick="openPackagePhotoById('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=foto alt=> Foto</button>
           <button type="button" onclick="openMapModal('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=lacak alt=> Lacak Paket</button>
-          <button type="button" class="wa-cs" onclick="chatWaCsPaket('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=wa alt=> WA CS</button>
+          <button type="button" class="wa-penerima" onclick="chatWaPenerimaPaket('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=wa alt=> WA Penerima</button>
           <button type="button" class="wa-kurir" onclick="chatWaKurirPaket('${esc(pkg.packageId)}')"><img class=ikon-ai data-ikon=wa alt=> WA Kurir</button>
         </div></div>`;
       }).join("");
@@ -4822,10 +4822,14 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
 
     function initBuletin(){var box=document.getElementById('buletin'),t=document.getElementById('buletinTrack'),n=t.children.length,dots=document.getElementById('buletinDots'),i=0,timer=null,x0=null,geser=false;for(var k=0;k<n;k++){(function(k){var b=document.createElement('button');b.setAttribute('aria-label','Ke slide tarif '+(k+1));b.onclick=function(e){e.stopPropagation();go(k);restart()};dots.appendChild(b)})(k)}function go(k){i=(k+n)%n;t.style.transform='translateX(-'+(i*100)+'%)';for(var j=0;j<n;j++)dots.children[j].className=j===i?'on':''}function restart(){clearInterval(timer);timer=setInterval(function(){go(i+1)},6000)}function pause(){clearInterval(timer)}document.getElementById('buletinNext').onclick=function(){go(i+1);restart()};document.getElementById('buletinPrev').onclick=function(){go(i-1);restart()};t.onclick=function(){if(geser){geser=false;return}go(i+1);restart()};box.addEventListener('touchstart',function(e){x0=e.touches[0].clientX;pause()},{passive:true});box.addEventListener('touchend',function(e){if(x0===null)return;var dx=e.changedTouches[0].clientX-x0;if(Math.abs(dx)>40){geser=true;go(i+(dx<0?1:-1))}x0=null;restart()},{passive:true});box.addEventListener('mouseenter',pause);box.addEventListener('mouseleave',restart);go(0);restart();}
 
-    function chatWaCsPaket(pkgId) {
+    function chatWaPenerimaPaket(pkgId) {
       const pkg = (db.packages || []).find(p => String(p.packageId || "").trim() === String(pkgId || "").trim());
-      const msg = "Halo CS Exceed Express, saya mitra " + (state.activeShop || "") + " (" + (state.activeOlshopId || "") + "). Mau tanya paket " + pkgId + (pkg ? " penerima " + (pkg.customerName || "") + " (" + (pkg.areaAntar || pkg.address || "") + "), status " + (pkg.status || "") : "") + ".";
-      bukaChatWaOtomatis("628215006669", msg, "⚠️ Nomor WA CS Exceed Express tidak valid!");
+      if (!pkg) {
+        showToast("⚠️ Paket tidak ditemukan untuk chat WA penerima!", "#DC2626");
+        return;
+      }
+      const msg = "Halo Kak " + (pkg.customerName || "Penerima") + ", saya dari " + (state.activeShop || pkg.olshopName || "Mitra Olshop") + ". Paket " + pkgId + ", alamat " + (pkg.address || "-") + ", status " + (pkg.status || "-") + ", total tagihan " + rupiah(totalTagihanPaket(pkg)) + ".";
+      bukaChatWaOtomatis(pkg.customerPhone, msg, "⚠️ Nomor WA penerima belum terdaftar / tidak valid di data paket!");
     }
     function chatWaKurirPaket(pkgId) {
       const pkg = (db.packages || []).find(p => String(p.packageId || "").trim() === String(pkgId || "").trim());
@@ -6946,7 +6950,7 @@ nav .ikon .ikon-ai,.bottomnav .ikon .ikon-ai{width:34px;height:34px;border-radiu
   </script>
 
 <script id="pilihan-wa-biasa-bisnis-20261214">
-/* Pilihan WhatsApp biasa / WhatsApp Business sebelum membuka chat WA CS & WA Kurir.
+/* Pilihan WhatsApp biasa / WhatsApp Business sebelum membuka chat WA Penerima & WA Kurir.
    Android: intent dipaksa ke package com.whatsapp / com.whatsapp.w4b, fallback wa.me.
    iOS: whatsapp:// / whatsapp-business://, fallback wa.me bila app tidak terbuka.
    Desktop/lainnya: wa.me. */
