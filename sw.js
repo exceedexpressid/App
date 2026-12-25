@@ -1,4 +1,4 @@
-const CACHE_NAME = 'exceed-olshop-web-v47-natal';
+const CACHE_NAME = 'exceed-olshop-web-v48-cetak-bluetooth';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',

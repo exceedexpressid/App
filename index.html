@@ -18,7 +18,7 @@
   <meta property="og:image" content="icon-512.png" />
   <meta property="og:type" content="website" />
 
-  <meta name="portal-versi" content="v47-natal-20261224">
+  <meta name="portal-versi" content="v48-cetak-bluetooth-20261226">
 <title>Portal Mitra Olshop — Exceed Express</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -7208,6 +7208,8 @@ document.addEventListener('click', function (e) {
     'Z':'nwwnwnnnn','-':'nwnnnnwnw','.':'wwnnnnwnn',' ':'nwwnnnwnn','*':'nwnnwnwnn'
   };
   var paketPrint = null, canvasPrint = null, charPrinter = null, devicePrinter = null;
+  var cetakSedangProses = false, pdfSedangProses = false;
+  var antreGatt = Promise.resolve();
 
   function teksBersih(v, fallback) {
     var t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
@@ -7358,6 +7360,8 @@ document.addEventListener('click', function (e) {
     document.getElementById('printPreview58').src = canvasPrint.toDataURL('image/png');
     document.getElementById('printBluetooth58').onclick = cetakBluetooth;
     document.getElementById('printPdf58').onclick = bagikanPdf;
+    segarkanTombolPrint();
+    if (cetakSedangProses) statusPrint('Cetak Bluetooth sedang berjalan, tunggu sampai selesai.');
     var tutupPrint = function () {
       var entri = window.__pmNavEntries || [];
       var atas = entri[entri.length - 1];
@@ -7395,53 +7399,171 @@ document.addEventListener('click', function (e) {
     keluar.push(0x1b, 0x64, 0x04, 0x1d, 0x56, 0x00);
     return new Uint8Array(keluar);
   }
+  function segarkanTombolPrint() {
+    var b = document.getElementById('printBluetooth58');
+    var p = document.getElementById('printPdf58');
+    if (b) {
+      b.disabled = cetakSedangProses || pdfSedangProses;
+      b.textContent = cetakSedangProses ? 'MENGIRIM KE PRINTER…' : 'CETAK LABEL';
+      b.style.opacity = b.disabled ? '.55' : '1';
+    }
+    if (p) {
+      p.disabled = cetakSedangProses || pdfSedangProses;
+      p.style.opacity = p.disabled ? '.55' : '1';
+    }
+  }
+  function tidurPrint(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function putusPrinter(buangDevice) {
+    charPrinter = null;
+    var d = devicePrinter;
+    if (buangDevice) devicePrinter = null;
+    try { if (d && d.gatt && d.gatt.connected) d.gatt.disconnect(); } catch (e) {}
+  }
+  function pasangListenerPrinter(d) {
+    if (!d || d.__exceedListenerPutus || !d.addEventListener) return;
+    d.__exceedListenerPutus = true;
+    d.addEventListener('gattserverdisconnected', function () {
+      if (devicePrinter === d) charPrinter = null;
+      if (!cetakSedangProses) segarkanTombolPrint();
+    });
+  }
+  // Semua operasi GATT lewat satu antrean. Timeout memutus koneksi lalu
+  // memberi waktu singkat operasi asli selesai, supaya retry tidak menimpa
+  // operasi lama yang masih berjalan di Chrome/printer.
+  function operasiGatt(nama, fn, batasMs) {
+    var jalan = antreGatt.then(async function () {
+      var asli = Promise.resolve().then(fn);
+      var timer = null;
+      var batas = new Promise(function (_, tolak) {
+        timer = setTimeout(function () {
+          var e = new Error(nama + ' tidak merespons');
+          e.kodePrint = 'TIMEOUT_GATT';
+          tolak(e);
+        }, batasMs);
+      });
+      try {
+        return await Promise.race([asli, batas]);
+      } catch (e) {
+        if (e && e.kodePrint === 'TIMEOUT_GATT') {
+          putusPrinter(false);
+          await Promise.race([asli.catch(function () {}), tidurPrint(1500)]);
+        }
+        throw e;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    });
+    antreGatt = jalan.catch(function () {});
+    return jalan;
+  }
   async function cariKarakteristik(server) {
-    var services = await server.getPrimaryServices();
+    var services = await operasiGatt('Mencari layanan printer', function () {
+      return server.getPrimaryServices();
+    }, 15000);
     for (var i = 0; i < services.length; i++) {
-      var chars = await services[i].getCharacteristics();
+      var chars = await operasiGatt('Mencari jalur tulis printer', function () {
+        return services[i].getCharacteristics();
+      }, 15000);
       for (var j = 0; j < chars.length; j++) {
         if (chars[j].properties.write || chars[j].properties.writeWithoutResponse) return chars[j];
       }
     }
     return null;
   }
+  function errorGattSibuk(e) {
+    return /already in progress|operation.*progress|GATT.*busy/i.test(String((e && e.message) || e || ''));
+  }
+  async function sambungPrinter() {
+    if (charPrinter && devicePrinter && devicePrinter.gatt && devicePrinter.gatt.connected) return;
+    charPrinter = null;
+    if (!devicePrinter) {
+      statusPrint('Pilih printer mini Bluetooth BLE…');
+      devicePrinter = await navigator.bluetooth.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: [
+          '000018f0-0000-1000-8000-00805f9b34fb',
+          '0000ff00-0000-1000-8000-00805f9b34fb',
+          '0000ffe0-0000-1000-8000-00805f9b34fb',
+          '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+          'e7810a71-73ae-499d-8c15-faa9aef0c3f2'
+        ]
+      });
+    }
+    pasangListenerPrinter(devicePrinter);
+    statusPrint('Menghubungkan printer…');
+    var d = devicePrinter;
+    var server = await operasiGatt('Koneksi printer', function () { return d.gatt.connect(); }, 15000);
+    charPrinter = await cariKarakteristik(server);
+    if (!charPrinter) {
+      var e = new Error('Karakteristik tulis printer tidak ditemukan');
+      e.kodePrint = 'BUKAN_BLE_TULIS';
+      throw e;
+    }
+  }
   async function cetakBluetooth() {
     if (!canvasPrint) return;
+    if (cetakSedangProses || pdfSedangProses) {
+      statusPrint('Cetak sedang berjalan, tunggu sampai selesai. Ketukan tambahan diabaikan agar label tidak dobel.');
+      return;
+    }
     if (!navigator.bluetooth) {
       statusPrint('Browser ini tidak mendukung Web Bluetooth. Pakai Chrome Android, atau Bagikan PDF ke aplikasi printer.', '#DC2626');
       return;
     }
+    var canvasCetak = canvasPrint; // snapshot: ganti pratinjau di tengah jalan tidak mengganti label
+    cetakSedangProses = true;
+    segarkanTombolPrint();
+    var byteTerkirim = 0;
     try {
-      if (!charPrinter || !devicePrinter || !devicePrinter.gatt.connected) {
-        statusPrint('Pilih printer mini Bluetooth BLE…');
-        devicePrinter = await navigator.bluetooth.requestDevice({
-          acceptAllDevices: true,
-          optionalServices: [
-            '000018f0-0000-1000-8000-00805f9b34fb',
-            '0000ff00-0000-1000-8000-00805f9b34fb',
-            '0000ffe0-0000-1000-8000-00805f9b34fb',
-            '49535343-fe7d-4ae5-8fa9-9fafd205e455',
-            'e7810a71-73ae-499d-8c15-faa9aef0c3f2'
-          ]
-        });
-        var server = await devicePrinter.gatt.connect();
-        charPrinter = await cariKarakteristik(server);
-        if (!charPrinter) throw new Error('Karakteristik tulis printer tidak ditemukan. Printer ini mungkin Bluetooth Classic saja; pakai Bagikan PDF.');
+      for (var percobaan = 0; percobaan < 2; percobaan++) {
+        try {
+          await sambungPrinter();
+          statusPrint('Mengirim label ke printer…');
+          var data = bytesEscPos(canvasCetak);
+          for (var i = 0; i < data.length; i += 100) {
+            var potong = data.slice(i, i + 100);
+            var charKini = charPrinter;
+            await operasiGatt('Pengiriman label', function () {
+              if (charKini.properties.writeWithoutResponse && charKini.writeValueWithoutResponse)
+                return charKini.writeValueWithoutResponse(potong);
+              return charKini.writeValue(potong);
+            }, 10000);
+            byteTerkirim += potong.length;
+            await tidurPrint(12);
+          }
+          statusPrint('Label terkirim ke printer. Cek hasil cetaknya.', '#14803d');
+          return;
+        } catch (e) {
+          // Retry otomatis hanya bila belum ada byte label terkirim,
+          // supaya label tidak tercetak dobel/sebagian dua kali.
+          if (errorGattSibuk(e) && byteTerkirim === 0 && percobaan === 0) {
+            statusPrint('Printer masih menyelesaikan perintah sebelumnya. Menunggu lalu mencoba sekali lagi…');
+            putusPrinter(false);
+            await tidurPrint(700);
+            continue;
+          }
+          throw e;
+        }
       }
-      statusPrint('Mengirim label ke printer…');
-      var data = bytesEscPos(canvasPrint);
-      for (var i = 0; i < data.length; i += 100) {
-        var potong = data.slice(i, i + 100);
-        if (charPrinter.properties.writeWithoutResponse && charPrinter.writeValueWithoutResponse)
-          await charPrinter.writeValueWithoutResponse(potong);
-        else await charPrinter.writeValue(potong);
-        await new Promise(function (r) { setTimeout(r, 12); });
-      }
-      statusPrint('Label terkirim ke printer. Cek hasil cetaknya.', '#14803d');
     } catch (e) {
-      charPrinter = null;
-      statusPrint('Gagal cetak Bluetooth: ' + (e && e.message ? e.message : e) +
-        ' Bila printer Bluetooth Classic, pakai Bagikan PDF.', '#DC2626');
+      var pesan = String((e && e.message) || e || '');
+      putusPrinter(true); // koneksi berikutnya bersih, pilih printer lagi
+      if (byteTerkirim > 0) {
+        statusPrint('Pengiriman label terputus di tengah jalan. Cek printer dulu sebelum cetak ulang agar label tidak dobel. Bila perlu, pakai Bagikan PDF.', '#DC2626');
+      } else if (errorGattSibuk(e)) {
+        statusPrint('Printer masih sibuk menyelesaikan perintah sebelumnya. Tunggu beberapa detik, pastikan printer menyala dan dekat, lalu ketuk CETAK LABEL sekali lagi. Bila printer hanya Bluetooth Classic, Web Bluetooth tidak bisa memakainya; pakai Bagikan PDF.', '#DC2626');
+      } else if (e && e.kodePrint === 'TIMEOUT_GATT') {
+        statusPrint(pesan + '. Koneksi dibersihkan; pastikan printer menyala dan dekat, lalu ketuk CETAK LABEL sekali lagi, atau pakai Bagikan PDF.', '#DC2626');
+      } else if (e && e.kodePrint === 'BUKAN_BLE_TULIS') {
+        statusPrint('Printer terhubung tetapi tidak punya jalur tulis Bluetooth BLE. Printer Bluetooth Classic tidak bisa dicetak lewat Web Bluetooth; pakai Bagikan PDF ke aplikasi printer.', '#DC2626');
+      } else if (e && e.name === 'NotFoundError') {
+        statusPrint('Pemilihan printer dibatalkan atau printer tidak ditemukan. Nyalakan printer BLE lalu ketuk CETAK LABEL lagi, atau pakai Bagikan PDF.', '#DC2626');
+      } else {
+        statusPrint('Gagal cetak Bluetooth: ' + pesan + '. Koneksi dibersihkan; coba sekali lagi atau pakai Bagikan PDF.', '#DC2626');
+      }
+    } finally {
+      cetakSedangProses = false;
+      segarkanTombolPrint();
     }
   }
   function buatPdf58(canvas) {
@@ -7470,25 +7592,37 @@ document.addEventListener('click', function (e) {
   }
   async function bagikanPdf() {
     if (!canvasPrint || !paketPrint) return;
-    var nama = 'Label-' + String(paketPrint.packageId || 'paket').replace(/[^A-Za-z0-9-]/g, '') + '-58mm.pdf';
-    var file = new File([buatPdf58(canvasPrint)], nama, { type: 'application/pdf' });
-    try {
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: nama });
-        statusPrint('PDF label dibagikan. Pilih aplikasi printer dan ukuran 58mm.', '#14803d');
-        return;
-      }
-    } catch (e) {
-      if (e && e.name === 'AbortError') return;
+    if (cetakSedangProses || pdfSedangProses) {
+      statusPrint('Proses cetak/PDF sedang berjalan, tunggu sampai selesai. Ketukan tambahan diabaikan.');
+      return;
     }
-    var url = URL.createObjectURL(file);
-    var a = document.createElement('a');
-    a.href = url; a.download = nama; document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
-    statusPrint('PDF 58mm diunduh. Buka di aplikasi printer Bluetooth Classic.', '#14803d');
+    var canvasPdf = canvasPrint, paketPdf = paketPrint;
+    pdfSedangProses = true;
+    segarkanTombolPrint();
+    try {
+      var nama = 'Label-' + String(paketPdf.packageId || 'paket').replace(/[^A-Za-z0-9-]/g, '') + '-58mm.pdf';
+      var file = new File([buatPdf58(canvasPdf)], nama, { type: 'application/pdf' });
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: nama });
+          statusPrint('PDF label dibagikan. Pilih aplikasi printer dan ukuran 58mm.', '#14803d');
+          return;
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+      }
+      var url = URL.createObjectURL(file);
+      var a = document.createElement('a');
+      a.href = url; a.download = nama; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+      statusPrint('PDF 58mm diunduh. Buka di aplikasi printer Bluetooth Classic.', '#14803d');
+    } finally {
+      pdfSedangProses = false;
+      segarkanTombolPrint();
+    }
   }
   window.bukaPrintPaket = bukaPrintPaket;
-  window.__printUji58 = { renderLabel: renderLabel, bytesEscPos: bytesEscPos, buatPdf58: buatPdf58, dataLabel: dataLabel };
+  window.__printUji58 = { renderLabel: renderLabel, bytesEscPos: bytesEscPos, buatPdf58: buatPdf58, dataLabel: dataLabel, cetakBluetooth: cetakBluetooth, bagikanPdf: bagikanPdf, keadaanPrint: function () { return { cetakSedangProses: cetakSedangProses, pdfSedangProses: pdfSedangProses, adaChar: !!charPrinter, adaDevice: !!devicePrinter, terhubung: !!(devicePrinter && devicePrinter.gatt && devicePrinter.gatt.connected) }; } };
 })();
 </script>
 </body>
